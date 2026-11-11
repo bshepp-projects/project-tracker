@@ -27,9 +27,9 @@ if [ $? -eq 0 ]; then
     echo "1. Start the backend server:"
     echo "   cd server && npm start"
     echo ""
-    echo "2. Open project-tracker.html in your browser"
+    echo "2. Open http://localhost:3001/ in your browser"
     echo ""
-    echo "The backend will run on http://localhost:3001"
+    echo "The server hosts both the pages and the API there."
 else
     echo "❌ Failed to install dependencies"
     exit 1

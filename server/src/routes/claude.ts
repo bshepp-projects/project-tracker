@@ -2,6 +2,8 @@ import { Router } from 'express';
 import path from 'path';
 import type { ClaudeAnalyzer } from '../services/claude-analyzer';
 import type { DiscoveryResult } from '../services/project-discovery';
+import type { ClaudeProject } from '../types';
+import { mapLimit, SCAN_CONCURRENCY } from '../utils';
 
 export function createClaudeRouter(
   claudeAnalyzer: ClaudeAnalyzer,
@@ -12,21 +14,18 @@ export function createClaudeRouter(
   router.get('/claude/projects', async (_req, res) => {
     try {
       console.log('🤖 Scanning for Claude projects...');
-      const allClaudeProjects = [];
       const discovered = await resolveProjects();
 
-      for (const projectPath of discovered.projects) {
+      const analyzed = await mapLimit(discovered.projects, SCAN_CONCURRENCY, async (projectPath) => {
         try {
-          const claudeProject = await claudeAnalyzer.analyzeClaudeProject(
-            projectPath,
-            path.basename(projectPath)
-          );
-          if (claudeProject) allClaudeProjects.push(claudeProject);
+          return await claudeAnalyzer.analyzeClaudeProject(projectPath, path.basename(projectPath));
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.warn(`Could not scan ${projectPath} for Claude projects:`, msg);
+          return null;
         }
-      }
+      });
+      const allClaudeProjects = analyzed.filter((p): p is ClaudeProject => p !== null);
 
       console.log(`🤖 Found ${allClaudeProjects.length} Claude projects`);
       res.json({

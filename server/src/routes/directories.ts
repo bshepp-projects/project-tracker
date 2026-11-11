@@ -62,13 +62,18 @@ export function createDirectoriesRouter(
         return;
       }
 
-      scanDirs.push(directory);
-      setScanDirectories(scanDirs);
-      await saveDirectories();
+      const updated = [...scanDirs, directory];
+      setScanDirectories(updated);
+      try {
+        await saveDirectories();
+      } catch (error) {
+        setScanDirectories(scanDirs); // not persisted - do not pretend it was
+        throw error;
+      }
       await cacheManager.invalidateCache();
 
       console.log(`✅ Added directory: ${directory}`);
-      res.json({ success: true, message: 'Directory added successfully', scanDirectories: scanDirs });
+      res.json({ success: true, message: 'Directory added successfully', scanDirectories: updated });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       console.error('Error adding directory:', error);
@@ -100,9 +105,13 @@ export function createDirectoriesRouter(
 
       const exclude = getExclude();
       if (!exclude.includes(target)) {
-        exclude.push(target);
-        setExclude(exclude);
-        await saveDirectories();
+        setExclude([...exclude, target]);
+        try {
+          await saveDirectories();
+        } catch (error) {
+          setExclude(exclude);
+          throw error;
+        }
         await cacheManager.invalidateCache();
       }
 
@@ -138,11 +147,14 @@ export function createDirectoriesRouter(
       }
 
       const exclude = getExclude();
-      const idx = exclude.indexOf(target);
-      if (idx !== -1) {
-        exclude.splice(idx, 1);
-        setExclude(exclude);
-        await saveDirectories();
+      if (exclude.includes(target)) {
+        setExclude(exclude.filter((e) => e !== target));
+        try {
+          await saveDirectories();
+        } catch (error) {
+          setExclude(exclude);
+          throw error;
+        }
         await cacheManager.invalidateCache();
       }
 
@@ -159,8 +171,8 @@ export function createDirectoriesRouter(
     try {
       const { directories } = req.body;
 
-      if (!Array.isArray(directories)) {
-        res.status(400).json({ success: false, error: 'Directories must be an array' });
+      if (!Array.isArray(directories) || directories.some((d) => typeof d !== 'string')) {
+        res.status(400).json({ success: false, error: 'Directories must be an array of strings' });
         return;
       }
 
@@ -187,8 +199,14 @@ export function createDirectoriesRouter(
         return;
       }
 
+      const previous = getScanDirectories();
       setScanDirectories([...directories]);
-      await saveDirectories();
+      try {
+        await saveDirectories();
+      } catch (error) {
+        setScanDirectories(previous);
+        throw error;
+      }
       await cacheManager.invalidateCache();
 
       console.log(`🔄 Updated directories: ${directories.length} total`);

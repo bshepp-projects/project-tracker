@@ -17,15 +17,28 @@ export class GitAnalyzer {
         return null;
       }
 
-      const currentBranch = await this.getCurrentBranch(projectPath);
-      const remoteUrl = await this.getRemoteUrl(projectPath);
+      // These are independent read-only queries - run them together rather
+      // than paying for each process spawn in sequence.
+      const [
+        currentBranch,
+        remoteUrl,
+        lastCommit,
+        branchStatus,
+        workingTreeStatus,
+        hasGitignore,
+        totalBranches,
+        lastActivity,
+      ] = await Promise.all([
+        this.getCurrentBranch(projectPath),
+        this.getRemoteUrl(projectPath),
+        this.getLastCommit(projectPath),
+        this.getBranchStatus(projectPath),
+        this.getWorkingTreeStatus(projectPath),
+        fileExists(path.join(projectPath, '.gitignore')),
+        this.getBranchCount(projectPath),
+        this.getLastActivity(projectPath),
+      ]);
       const isGitHub = this.isGitHubRepo(remoteUrl);
-      const lastCommit = await this.getLastCommit(projectPath);
-      const branchStatus = await this.getBranchStatus(projectPath);
-      const workingTreeStatus = await this.getWorkingTreeStatus(projectPath);
-      const hasGitignore = await fileExists(path.join(projectPath, '.gitignore'));
-      const totalBranches = await this.getBranchCount(projectPath);
-      const lastActivity = await this.getLastActivity(projectPath);
 
       let githubActions: GitHubActionsInfo | null = null;
       if (isGitHub) {

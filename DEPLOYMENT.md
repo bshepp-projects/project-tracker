@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 16+
+- Node.js 18+
 - A web browser
 
 ## Setup
@@ -16,7 +16,7 @@ cd project-tracker
 cd server && npm start
 ```
 
-Then open `project-tracker.html` in your browser.
+Then open `http://localhost:3001/` in your browser.
 
 ### Option 2: Manual Setup
 
@@ -27,11 +27,11 @@ npm install
 npm start
 ```
 
-`npm start` automatically builds the TypeScript source before starting. Server runs on `http://localhost:3001`. Open `project-tracker.html` in your browser.
+`npm start` automatically builds the TypeScript source before starting. The server runs on `http://localhost:3001` and serves the pages itself — open that URL in your browser.
 
 ### Option 3: Frontend Only (No Backend)
 
-Just open `project-tracker.html` directly. It will use fallback data and won't be able to scan your filesystem.
+Just open `project-tracker.html` directly. It shows sample data only. Note that a page opened from disk cannot talk to a running backend either, unless the backend was started with `ALLOW_FILE_ORIGIN=1` (see "Request origin checks").
 
 ### Development Mode
 
@@ -48,7 +48,25 @@ cd server && npm run dev
 PORT=8080 npm start
 ```
 
-Update `API_BASE_URL` in `shared/shared.js` if you change the port. Behind a reverse proxy (e.g. nginx serving the app under `/tracker/`), set it to a **relative** path like `/tracker/api` so requests are same-origin (no CORS needed).
+Then open `http://localhost:8080/`. No frontend change is needed: the pages call the API relative to wherever they were served from, which is also what makes them work unmodified behind a reverse proxy (e.g. nginx serving the app under `/tracker/`).
+
+### Request origin checks
+
+The server refuses any request whose `Host` header — or `Origin` header, when the browser sends one — is not a loopback name. This is what stops other websites (and DNS-rebinding attacks) from driving the API through your browser.
+
+If people reach the tracker under any other name, list it:
+
+```bash
+ALLOWED_HOSTS=tracker.lan,192.168.1.50 npm start
+```
+
+**Reverse proxy:** set `ALLOWED_HOSTS` to the hostname or IP users type into the browser. Without it, pages still load if the proxy rewrites `Host` to the upstream address, but every save (tags, favorites, hide/unhide) is refused with a 403, because the browser's `Origin` header names the public host.
+
+**Pages opened from disk:** `file://` pages send `Origin: null`, which any website can also produce, so they are refused by default. `ALLOW_FILE_ORIGIN=1` re-enables them at that cost.
+
+### Data directory
+
+`PROJECT_TRACKER_DATA_DIR=/some/dir` moves `directories.json`, `user-data.json` and `projects-cache.json` out of `server/` (used by CI to run against an empty scratch directory).
 
 ### Adding Project Directories
 
@@ -85,7 +103,7 @@ Edit `server/src/config/tag-rules.json` to add rules for auto-detecting tags bas
 
 All generated in `server/`:
 - `directories.json` - Which directories to scan
-- `user-data.json` - Your tags and favorites
+- `user-data.json` - Your tags and favorites (gitignored). If this file is ever corrupt, the server leaves it untouched, reports it in the UI, and refuses to save tags/favorites until you repair or remove it
 - `projects-cache.json` - Cached scan results
 
 ## Troubleshooting
@@ -103,8 +121,8 @@ If the TypeScript build fails, check for errors with `npm run build`.
 
 Check that:
 1. Backend is running (`curl http://localhost:3001/api/health`)
-2. No CORS errors in browser console
-3. `API_BASE_URL` in `shared/shared.js` matches your server
+2. You opened the page from the server (`http://localhost:3001/`), not from disk
+3. A 403 mentioning `ALLOWED_HOSTS` means you are browsing under a name the server does not trust — see "Request origin checks"
 
 ### Different port needed
 
@@ -112,7 +130,7 @@ Check that:
 PORT=3002 npm start
 ```
 
-Then update `API_BASE_URL` in `shared/shared.js`.
+Then open `http://localhost:3002/`.
 
 ### Running tests
 

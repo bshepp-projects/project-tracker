@@ -3,10 +3,19 @@ import path from 'path';
 import type { GitAnalyzer } from '../services/git-analyzer';
 import type { DiscoveryResult } from '../services/project-discovery';
 import type { GitRepo } from '../types';
+import { isPathWithinScanDirs, mapLimit, SCAN_CONCURRENCY } from '../utils';
+
+/**
+ * Don't start another full git scan if one finished this recently. Pages poll
+ * this endpoint while a scan is running; without the window every poll (and
+ * every page load) kicked off a fresh scan of every repo.
+ */
+const MIN_RESCAN_INTERVAL_MS = 15 * 1000;
 
 export function createGitRouter(
   gitAnalyzer: GitAnalyzer,
-  resolveProjects: () => Promise<DiscoveryResult>
+  resolveProjects: () => Promise<DiscoveryResult>,
+  validationPaths: () => string[] = () => []
 ): Router {
   const router = Router();
 
@@ -22,25 +31,45 @@ export function createGitRouter(
 
   async function scan(): Promise<void> {
     const discovered = await resolveProjects();
-    const repos: GitRepo[] = [];
-    for (const projectPath of discovered.projects) {
+    const analyzed = await mapLimit(discovered.projects, SCAN_CONCURRENCY, async (projectPath) => {
       try {
-        const gitRepo = await gitAnalyzer.analyzeGitRepo(projectPath, path.basename(projectPath));
-        if (gitRepo) repos.push(gitRepo);
+        return await gitAnalyzer.analyzeGitRepo(projectPath, path.basename(projectPath));
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         console.warn(`Could not scan ${projectPath} for git repos:`, msg);
+        return null;
       }
-    }
+    });
+    const repos = analyzed.filter((r): r is GitRepo => r !== null);
     cache = repos;
     cacheTime = Date.now();
     discovery = discovered;
     console.log(`🔀 Git scan complete: ${repos.length} repositories`);
   }
 
-  router.get('/git/repos', (_req, res) => {
+  router.get('/git/repos', async (req, res) => {
     try {
-      if (!scanning) {
+      // ?path=<repo> re-analyzes just that repository (the card's 🔄 button).
+      if (typeof req.query.path === 'string' && req.query.path) {
+        const target = path.resolve(req.query.path);
+        if (!isPathWithinScanDirs(target, validationPaths())) {
+          res.status(403).json({ success: false, error: 'Path is outside the configured scan directories' });
+          return;
+        }
+        const repo = await gitAnalyzer.analyzeGitRepo(target, path.basename(target));
+        if (!repo) {
+          res.status(404).json({ success: false, error: 'Not a git repository' });
+          return;
+        }
+        const idx = cache.findIndex((r) => r.path === target);
+        if (idx !== -1) cache[idx] = repo;
+        res.json({ success: true, repositories: [repo], scanTime: new Date().toISOString() });
+        return;
+      }
+
+      const forceRefresh = req.query.refresh === 'true';
+      const recentlyScanned = cacheTime > 0 && Date.now() - cacheTime < MIN_RESCAN_INTERVAL_MS;
+      if (!scanning && (forceRefresh || !recentlyScanned)) {
         scanning = true;
         scan()
           .then(() => {
@@ -56,7 +85,7 @@ export function createGitRouter(
         success: true,
         repositories: cache,
         fromCache: cacheTime > 0,
-        scanning: true,
+        scanning,
         scanTime: cacheTime > 0 ? new Date(cacheTime).toISOString() : null,
         discovery: discovery
           ? {

@@ -1,7 +1,9 @@
 import express from 'express';
 import cors from 'cors';
 
-import { isAllowedOrigin } from './utils';
+import path from 'path';
+
+import { isAllowedHost, isAllowedOrigin } from './utils';
 
 import type { DiscoveryResult } from './services/project-discovery';
 import type { CacheManager } from './services/cache-manager';
@@ -38,25 +40,88 @@ export interface AppDependencies {
   resolveProjects: () => Promise<DiscoveryResult>;
   /** Local action bridge gating (off by default; inert unless loopback). */
   localActions: { enabled: boolean; hostIsLoopback: boolean };
+  /** Request-origin policy. Defaults to loopback-only, no file:// pages. */
+  security?: {
+    /** Extra trusted hostnames (ALLOWED_HOSTS), e.g. a reverse proxy's name. */
+    allowedHosts?: string[];
+    /** Trust Origin "null" so file:// pages can call the API (ALLOW_FILE_ORIGIN). */
+    allowFileOrigin?: boolean;
+  };
+  /** Repo root holding the HTML pages + shared/; when set they are served at /. */
+  staticRoot?: string;
   /** Test seam: override the spawn runner. */
   spawnAction?: (file: string, args: string[]) => void;
   /** Test seam: override the platform used to build commands. */
   actionPlatform?: NodeJS.Platform;
 }
 
+const STATIC_FILES = [
+  'project-tracker.html',
+  'claude-tracker.html',
+  'git-tracker.html',
+  'favicon.svg',
+  'favicon-32x32.png',
+];
+
 export function createApp(deps: AppDependencies): express.Express {
   const app = express();
+  const extraHosts = deps.security?.allowedHosts ?? [];
+  const originPolicy = {
+    extraHosts,
+    allowNullOrigin: deps.security?.allowFileOrigin === true,
+  };
+
+  // Refuse - not merely withhold CORS headers from - any request that does
+  // not come from a trusted place. Withholding headers only stops a hostile
+  // page *reading* the reply; the request would still run. The Host check
+  // additionally stops DNS rebinding, where the browser treats the attacker's
+  // page as same-origin and so sends no cross-origin signal at all.
+  app.use((req, res, next) => {
+    if (!isAllowedHost(req.headers.host, extraHosts)) {
+      res.status(403).json({
+        success: false,
+        error: `Host "${req.headers.host ?? ''}" is not allowed (add it to ALLOWED_HOSTS to permit it)`,
+      });
+      return;
+    }
+    const origin = req.headers.origin;
+    if (!isAllowedOrigin(origin, originPolicy)) {
+      res.status(403).json({
+        success: false,
+        error:
+          origin === 'null'
+            ? 'Requests from file:// pages are disabled - open the tracker from this server instead, or set ALLOW_FILE_ORIGIN=1'
+            : `Origin "${origin}" is not allowed (add its host to ALLOWED_HOSTS to permit it)`,
+      });
+      return;
+    }
+    next();
+  });
+
   app.use(
     cors({
-      origin: (origin, callback) => callback(null, isAllowedOrigin(origin ?? undefined)),
+      origin: (origin, callback) =>
+        callback(null, isAllowedOrigin(origin ?? undefined, originPolicy)),
     })
   );
   app.use(express.json());
 
+  // Serve the frontend so the pages are same-origin with the API. Only the
+  // known pages and shared assets are exposed - never the repo root, which
+  // also holds server/user-data.json and .git.
+  if (deps.staticRoot) {
+    const root = deps.staticRoot;
+    app.get('/', (_req, res) => res.redirect('project-tracker.html'));
+    for (const file of STATIC_FILES) {
+      app.get(`/${file}`, (_req, res) => res.sendFile(file, { root }));
+    }
+    app.use('/shared', express.static(path.join(root, 'shared')));
+  }
+
   const validationPaths = () => [...deps.getScanDirectories(), ...deps.getProjectRoots()];
 
   app.use('/api', createHealthRouter());
-  app.use('/api', createProjectsRouter(deps.projectAnalyzer, deps.cacheManager, deps.resolveProjects));
+  app.use('/api', createProjectsRouter(deps.projectAnalyzer, deps.cacheManager, deps.resolveProjects, validationPaths));
   app.use(
     '/api',
     createDirectoriesRouter(
@@ -77,7 +142,7 @@ export function createApp(deps: AppDependencies): express.Express {
   );
   app.use('/api', createFavoritesRouter(deps.userData, validationPaths));
   app.use('/api', createClaudeRouter(deps.claudeAnalyzer, deps.resolveProjects));
-  app.use('/api', createGitRouter(deps.gitAnalyzer, deps.resolveProjects));
+  app.use('/api', createGitRouter(deps.gitAnalyzer, deps.resolveProjects, validationPaths));
   app.use(
     '/api',
     createActionsRouter({

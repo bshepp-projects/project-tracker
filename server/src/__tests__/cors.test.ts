@@ -2,12 +2,12 @@ import request from 'supertest';
 import { createTestApp } from './test-helpers';
 
 describe('CORS policy', () => {
-  it('does not grant CORS access to arbitrary external origins', async () => {
+  it('refuses requests from arbitrary external origins outright', async () => {
     const app = createTestApp();
     const res = await request(app).get('/api/health').set('Origin', 'https://evil.com');
 
-    expect(res.status).toBe(200); // request still served...
-    expect(res.headers['access-control-allow-origin']).toBeUndefined(); // ...but browser cannot read it cross-origin
+    expect(res.status).toBe(403); // not served at all...
+    expect(res.headers['access-control-allow-origin']).toBeUndefined(); // ...and unreadable cross-origin
   });
 
   it('grants CORS access to localhost origins', async () => {

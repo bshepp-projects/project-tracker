@@ -26,8 +26,7 @@ export function createFavoritesRouter(
         return;
       }
 
-      if (userData.addFavorite(projectPath)) {
-        await userData.save();
+      if (await userData.update(() => userData.addFavorite(projectPath))) {
         console.log(`⭐ Added favorite: ${projectPath}`);
       }
 
@@ -59,8 +58,7 @@ export function createFavoritesRouter(
         return;
       }
 
-      if (userData.removeFavorite(projectPath)) {
-        await userData.save();
+      if (await userData.update(() => userData.removeFavorite(projectPath))) {
         console.log(`⭐ Removed favorite: ${projectPath}`);
       }
 

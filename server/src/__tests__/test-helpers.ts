@@ -26,6 +26,9 @@ interface TestAppOptions {
   localActions?: { enabled: boolean; hostIsLoopback: boolean };
   spawnAction?: (file: string, args: string[]) => void;
   platform?: NodeJS.Platform;
+  saveDirectories?: () => Promise<void>;
+  security?: AppDependencies['security'];
+  staticRoot?: string;
 }
 
 export function createTestApp(options: TestAppOptions = {}): express.Express {
@@ -46,7 +49,7 @@ export function createTestApp(options: TestAppOptions = {}): express.Express {
     gitAnalyzer,
     getScanDirectories: () => scanDirs,
     setScanDirectories: (dirs: string[]) => { scanDirs = dirs; },
-    saveDirectories: async () => {},
+    saveDirectories: options.saveDirectories ?? (async () => {}),
     getProjectRoots: () => [],
     getScanExclude: () => exclude,
     setScanExclude: (e: string[]) => { exclude = e; },
@@ -65,6 +68,8 @@ export function createTestApp(options: TestAppOptions = {}): express.Express {
     localActions: options.localActions ?? { enabled: false, hostIsLoopback: true },
     spawnAction: options.spawnAction,
     actionPlatform: options.platform,
+    security: options.security,
+    staticRoot: options.staticRoot,
   };
 
   return createApp(deps);

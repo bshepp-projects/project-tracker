@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import type { UserDataStore } from '../types';
+import { writeFileAtomic } from '../utils';
 
 export class UserData {
   private data: UserDataStore = { tags: {}, favorites: [] };
@@ -14,29 +15,77 @@ export class UserData {
     return this.data.favorites;
   }
 
+  /**
+   * Set when the file exists but could not be read as user data. While set,
+   * save() refuses to run: writing the (empty) in-memory state would destroy
+   * whatever tags/favorites are still recoverable from the file.
+   */
+  loadError: string | null = null;
+
   async load(): Promise<void> {
+    let raw: string;
     try {
-      const raw = await fs.readFile(this.filePath, 'utf8');
-      const loaded = JSON.parse(raw);
-      this.data = {
-        tags: loaded.tags || {},
-        favorites: loaded.favorites || [],
-      };
+      raw = await fs.readFile(this.filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        console.log('👤 No user data file found, starting fresh');
+      } else {
+        this.loadError = error instanceof Error ? error.message : String(error);
+        console.error(`⚠️ Could not read user data (${this.filePath}): ${this.loadError}`);
+      }
+      return;
+    }
+    try {
+      const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+      const loaded = JSON.parse(text);
+      if (typeof loaded !== 'object' || loaded === null || Array.isArray(loaded)) {
+        throw new Error('user data must be a JSON object');
+      }
+      const tags = loaded.tags ?? {};
+      const favorites = loaded.favorites ?? [];
+      if (typeof tags !== 'object' || tags === null || Array.isArray(tags)) {
+        throw new Error('"tags" must be an object');
+      }
+      if (!Array.isArray(favorites)) {
+        throw new Error('"favorites" must be an array');
+      }
+      this.data = { tags, favorites };
+      this.loadError = null;
       console.log(
         `👤 Loaded user data: ${Object.keys(this.data.tags).length} projects with custom tags, ${this.data.favorites.length} favorites`
       );
-    } catch {
-      console.log('👤 No user data file found, starting fresh');
+    } catch (error) {
+      this.loadError = error instanceof Error ? error.message : String(error);
+      console.error(`⚠️ Invalid user data file (${this.filePath}): ${this.loadError}`);
     }
   }
 
+  /** Persist to disk (atomically). Throws if the write cannot be done. */
   async save(): Promise<void> {
-    try {
-      await fs.writeFile(this.filePath, JSON.stringify(this.data, null, 2));
-      console.log('💾 Saved user data');
-    } catch (error) {
-      console.error('Error saving user data:', error);
+    if (this.loadError) {
+      throw new Error(
+        `Not saving user data: the existing file is invalid and would be overwritten (${this.loadError})`
+      );
     }
+    await writeFileAtomic(this.filePath, JSON.stringify(this.data, null, 2));
+    console.log('💾 Saved user data');
+  }
+
+  /**
+   * Apply a mutation and persist it. If the save fails the in-memory state
+   * is rolled back, so the API never reports state that is not on disk.
+   */
+  async update<T>(mutate: () => T): Promise<T> {
+    const before = JSON.stringify(this.data);
+    const result = mutate();
+    if (JSON.stringify(this.data) === before) return result; // nothing changed
+    try {
+      await this.save();
+    } catch (error) {
+      this.data = JSON.parse(before);
+      throw error;
+    }
+    return result;
   }
 
   getTagsForProject(projectPath: string): string[] {

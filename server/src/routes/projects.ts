@@ -4,6 +4,15 @@ import type { ProjectAnalyzer } from '../services/project-analyzer';
 import type { CacheManager } from '../services/cache-manager';
 import type { DiscoveryResult } from '../services/project-discovery';
 import type { Project } from '../types';
+import { isPathWithinScanDirs, mapLimit, SCAN_CONCURRENCY } from '../utils';
+
+/**
+ * /projects/cached serves whatever is cached immediately and refreshes it in
+ * the background once it is older than this (stale-while-revalidate). The
+ * CacheManager's 1-hour TTL only decides whether a cache loaded from disk is
+ * usable at all.
+ */
+const BACKGROUND_REFRESH_AFTER_MS = 2 * 60 * 1000;
 
 interface DiscoverySummary {
   rootsScanned: number;
@@ -15,7 +24,8 @@ interface DiscoverySummary {
 export function createProjectsRouter(
   projectAnalyzer: ProjectAnalyzer,
   cacheManager: CacheManager,
-  resolveProjects: () => Promise<DiscoveryResult>
+  resolveProjects: () => Promise<DiscoveryResult>,
+  validationPaths: () => string[] = () => []
 ): Router {
   const router = Router();
 
@@ -28,17 +38,19 @@ export function createProjectsRouter(
       ...discovered.hidden.map((p) => ({ p, hidden: true })),
     ];
 
-    for (const { p: projectPath, hidden } of entries) {
+    const analyzed = await mapLimit(entries, SCAN_CONCURRENCY, async ({ p: projectPath, hidden }) => {
       try {
         const project = await projectAnalyzer.analyzeProject(projectPath, path.basename(projectPath));
-        if (project) {
-          project.hidden = hidden;
-          allProjects.push(project);
-        }
+        if (project) project.hidden = hidden;
+        return project;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         console.warn(`Could not analyze ${projectPath}:`, msg);
+        return null;
       }
+    });
+    for (const project of analyzed) {
+      if (project) allProjects.push(project);
     }
 
     return {
@@ -69,13 +81,14 @@ export function createProjectsRouter(
       const cacheCount = (cacheManager.cache.projects || []).length;
       const ageMs = cacheManager.getCacheAge();
       // Refresh in the background when the cache is missing, expired, older
-      // than 2 min, or out of sync with what discovery now finds (e.g. after
-      // a directories.json change). Never block the response on the scan.
+      // than BACKGROUND_REFRESH_AFTER_MS, or out of sync with what discovery
+      // now finds (e.g. after a directories.json change). Never block the
+      // response on the scan.
       const stale =
         forceRefresh ||
         !cacheManager.isCacheValid() ||
         cacheCount !== totalDiscovered ||
-        (typeof ageMs === 'number' && ageMs > 120000);
+        ageMs > BACKGROUND_REFRESH_AFTER_MS;
 
       if (stale && !cacheManager.isScanning) {
         cacheManager.isScanning = true;
@@ -110,8 +123,32 @@ export function createProjectsRouter(
     }
   });
 
-  router.get('/projects', async (_req, res) => {
+  router.get('/projects', async (req, res) => {
     try {
+      // ?path=<project> re-analyzes just that project (the card's 🔄 button)
+      // instead of rescanning everything.
+      if (typeof req.query.path === 'string' && req.query.path) {
+        const target = path.resolve(req.query.path);
+        if (!isPathWithinScanDirs(target, validationPaths())) {
+          res.status(403).json({ success: false, error: 'Path is outside the configured scan directories' });
+          return;
+        }
+        const cached = cacheManager.cache.projects.find((p) => p.path === target);
+        const project = await projectAnalyzer.analyzeProject(target, path.basename(target));
+        if (!project) {
+          res.status(404).json({ success: false, error: 'Project could not be analyzed' });
+          return;
+        }
+        project.hidden = cached?.hidden ?? false;
+        if (cached) {
+          // Keep the cache's age: one fresh card must not make the whole
+          // cache look freshly scanned.
+          await cacheManager.replaceProject(project);
+        }
+        res.json({ success: true, projects: [project], scanTime: new Date().toISOString() });
+        return;
+      }
+
       console.log('🔍 Scanning for projects...');
       const { projects, discovery } = await scanAllProjects();
 

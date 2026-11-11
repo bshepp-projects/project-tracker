@@ -312,7 +312,7 @@
                     </p>
 
                     <div class="directory-section">
-                        <h3>Current Directories</h3>
+                        <h3>Scan Configuration</h3>
                         <div id="currentDirectories" class="directory-list">
                             <!-- Will be populated by JavaScript -->
                         </div>
@@ -336,7 +336,7 @@
                     <div class="directory-section">
                         <h3>Quick Actions</h3>
                         <div class="quick-actions">
-                            <button type="button" onclick="resetToDefaults()" class="reset-btn">🔄 Reset to Defaults</button>
+                            <button type="button" onclick="resetToDefaults()" class="reset-btn">🧹 Clear Pinned Projects</button>
                             <button type="button" onclick="loadDirectoryConfig()" class="refresh-btn">🔍 Refresh List</button>
                         </div>
                     </div>
@@ -793,12 +793,12 @@
 
         function launchClaude(path) {
             runProjectAction('launch-claude', path,
-                `cd "${path}" && source venv/bin/activate && claude`);
+                claudeFallbackCommand(path, false));
         }
 
         function launchClaudeYOLO(path) {
             runProjectAction('launch-claude-yolo', path,
-                `cd "${path}" && source venv/bin/activate && claude --dangerously-skip-permissions`);
+                claudeFallbackCommand(path, true));
         }
 
         function refreshProject(path) {
@@ -816,10 +816,13 @@
             fetch(`${API_BASE_URL}/projects?path=${encodeURIComponent(path)}`)
                 .then(response => response.json())
                 .then(data => {
+                    if (!data.success || !Array.isArray(data.projects) || data.projects.length === 0) {
+                        throw new Error(data.error || 'No project data returned');
+                    }
                     // Update just this project in the global array
                     const projectIndex = projectsData.findIndex(p => p.path === path);
-                    if (projectIndex !== -1 && data.length > 0) {
-                        projectsData[projectIndex] = data[0];
+                    if (projectIndex !== -1) {
+                        projectsData[projectIndex] = data.projects[0];
                         filterProjects(); // Re-render to show updated data
                     }
                     
@@ -848,8 +851,9 @@
         function activateVenv(path) {
             // Cannot inject into the user's shell — the bridge returns an
             // OS-correct command to copy; without the bridge, same fallback.
+            const project = projectsData.find(p => p.path === path);
             runProjectAction('activate-venv', path,
-                `cd "${path}" && source venv/bin/activate`);
+                venvFallbackCommand(path, project && project.venvDir));
         }
 
         async function refreshProjects() {
@@ -912,7 +916,9 @@
                 const data = await res.json();
                 renderDiscoveryInfo(data.discovery);
 
-                if (data.success && Array.isArray(data.projects) && data.projects.length > 0) {
+                if (data.success && Array.isArray(data.projects)) {
+                    // The backend answered: show what it found, even if that
+                    // is nothing. Sample data is only for an unreachable backend.
                     projectsData = data.projects;
                 }
                 filterProjects();
@@ -921,7 +927,7 @@
 
                 const shown = Array.isArray(data.projects) ? data.projects.length : 0;
                 const found = data.discovery ? data.discovery.projectsFound : shown;
-                const caughtUp = shown > 0 && shown === found;
+                const caughtUp = shown === found;
 
                 if (!caughtUp && projectsPollAttempts < 30) {
                     // Cache still catching up to discovery — it refreshes in the
@@ -931,7 +937,11 @@
                     setTimeout(loadProjectsFromAPI, 8000);
                 } else {
                     projectsPollAttempts = 0;
-                    showNotification(`✅ ${shown} projects`, 'success');
+                    if (shown === 0) {
+                        showNotification('No projects found yet — add a root or a pinned project via Manage Directories', 'info');
+                    } else {
+                        showNotification(`✅ ${shown} projects`, 'success');
+                    }
                 }
             } catch (error) {
                 console.warn('Failed to load projects:', error.message);

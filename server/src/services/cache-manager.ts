@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { writeFileAtomic } from '../utils';
 import type { CacheData, Project, ClaudeProject, GitRepo } from '../types';
 
 const CACHE_VERSION = '1.0.0';
@@ -39,14 +40,14 @@ export class CacheManager {
     return false;
   }
 
-  async saveCache(): Promise<void> {
+  async saveCache(opts: { keepTimestamp?: boolean } = {}): Promise<void> {
     try {
       const toSave = {
         ...this.cache,
         tags: Array.from(this.cache.tags),
-        timestamp: Date.now(),
+        timestamp: opts.keepTimestamp ? this.cache.timestamp : Date.now(),
       };
-      await fs.writeFile(this.cacheFilePath, JSON.stringify(toSave, null, 2));
+      await writeFileAtomic(this.cacheFilePath, JSON.stringify(toSave, null, 2));
       console.log(`💾 Saved cache with ${this.cache.projects.length} projects`);
     } catch (error) {
       console.error('Error saving cache:', error);
@@ -76,6 +77,15 @@ export class CacheManager {
     }
 
     await this.saveCache();
+  }
+
+  /** Swap one project's entry in place without resetting the cache's age. */
+  async replaceProject(project: Project): Promise<void> {
+    const idx = this.cache.projects.findIndex((p) => p.path === project.path);
+    if (idx === -1) return;
+    this.cache.projects[idx] = project;
+    for (const tag of project.tags ?? []) this.cache.tags.add(tag);
+    await this.saveCache({ keepTimestamp: true });
   }
 
   async updateClaudeCache(claudeProjects: ClaudeProject[]): Promise<void> {

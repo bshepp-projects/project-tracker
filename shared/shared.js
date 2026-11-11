@@ -1,10 +1,13 @@
 // Shared JavaScript for Project Tracker, Claude Tracker, and Git Tracker
 
-// Opened locally (file:// or localhost), talk to the dev server directly.
-// Served from any other host, the pages sit behind a reverse proxy (e.g.
-// magus's nginx /tracker/) and the API is at ./api relative to the page.
+// The pages are normally served by the backend itself (http://localhost:3001/)
+// or sit behind a reverse proxy (e.g. magus's nginx /tracker/); either way the
+// API is at ./api relative to the page, so requests are same-origin.
+// Opened straight from disk (file://) there is no origin to be relative to, so
+// fall back to the default dev server. The server refuses file:// pages unless
+// it was started with ALLOW_FILE_ORIGIN=1 - see warnIfFileOriginBlocked().
 const API_BASE_URL =
-    (location.protocol === 'file:' || ['localhost', '127.0.0.1'].includes(location.hostname))
+    location.protocol === 'file:'
         ? 'http://localhost:3001/api'
         : new URL('api', location.href).href;
 
@@ -20,14 +23,20 @@ function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
+// Escapes a value for use inside a quoted JS string literal that itself sits
+// inside an HTML attribute (onclick="fn('...')"). The HTML parser runs first:
+// it ends the attribute at a raw quote and decodes entities such as &#39;
+// back into quotes, so backslash-escaping quotes is not enough. Every
+// character that is special to either parser is therefore emitted as a JS
+// \xNN / \uNNNN escape, which is inert in HTML and decodes correctly in JS.
 function escapeJsStr(str) {
     if (str == null) return '';
-    return String(str)
-        .replace(/\\/g, '\\\\')
-        .replace(/'/g, "\\'")
-        .replace(/"/g, '\\"')
-        .replace(/</g, '\\x3c')
-        .replace(/>/g, '\\x3e');
+    return String(str).replace(/[\\'"`&<>=\u0000-\u001f\u007f\u2028\u2029]/g, (ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x100
+            ? '\\x' + code.toString(16).padStart(2, '0')
+            : '\\u' + code.toString(16).padStart(4, '0');
+    });
 }
 
 // --- Notifications ---
@@ -102,6 +111,30 @@ async function probeLocalActions() {
 }
 document.addEventListener('DOMContentLoaded', probeLocalActions);
 
+// A page opened from disk has Origin "null", which the server rejects by
+// default (any website can forge that origin). Say so plainly instead of
+// leaving the user with a generic "backend unreachable" and sample data.
+async function warnIfFileOriginBlocked() {
+    if (location.protocol !== 'file:') return;
+    try {
+        const r = await fetch(`${API_BASE_URL}/health`);
+        if (r.ok) return; // server was started with ALLOW_FILE_ORIGIN=1
+    } catch (e) {
+        // blocked or not running - either way point at the served URL
+    }
+    const banner = document.createElement('div');
+    banner.style.cssText = 'position:sticky;top:0;z-index:1001;padding:12px 16px;' +
+        'background:var(--notification-error);color:white;font-weight:500;text-align:center;';
+    banner.append('This page was opened as a file, so it cannot reach the backend. Start the server and open ');
+    const link = document.createElement('a');
+    link.href = 'http://localhost:3001/';
+    link.textContent = 'http://localhost:3001/';
+    link.style.color = 'white';
+    banner.append(link, ' instead.');
+    document.body.prepend(banner);
+}
+document.addEventListener('DOMContentLoaded', warnIfFileOriginBlocked);
+
 function copyToClipboardSafe(text) {
     return navigator.clipboard.writeText(text).catch(() => {
         showNotification(`Command: ${text}`, 'info');
@@ -162,6 +195,29 @@ async function runProjectAction(actionName, path, legacyCommand) {
     );
 }
 
+// --- Copy-fallback commands ---
+// Used when the action bridge is off (the default) or fails. Chosen by the
+// shape of the project path, not the browser's OS: behind a reverse proxy the
+// browser may be on Windows while the projects live on a Linux box.
+
+function isWindowsPath(path) {
+    return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+}
+
+function claudeFallbackCommand(path, yolo) {
+    const cmd = 'claude' + (yolo ? ' --dangerously-skip-permissions' : '');
+    // ';' rather than '&&' on Windows: Windows Terminal defaults to Windows
+    // PowerShell, which does not understand '&&'.
+    return isWindowsPath(path) ? `cd "${path}"; ${cmd}` : `cd "${path}" && ${cmd}`;
+}
+
+function venvFallbackCommand(path, venvDir) {
+    const dir = venvDir || 'venv';
+    return isWindowsPath(path)
+        ? `${path.replace(/\//g, '\\')}\\${dir}\\Scripts\\activate`
+        : `source "${path}/${dir}/bin/activate"`;
+}
+
 // --- Folder Actions ---
 
 function openFolder(path) {
@@ -191,6 +247,8 @@ function normalizePath(inputPath) {
 // --- Directory Management ---
 
 var currentDirectoriesData = [];
+// Full scan config as reported by GET /api/config.
+var scanConfigData = { pins: [], roots: [], exclude: [], maxDepth: 3 };
 
 function toggleDirectoryManager() {
     const modal = document.getElementById('directoryModal');
@@ -205,8 +263,15 @@ function toggleDirectoryManager() {
 async function loadDirectoryConfig() {
     try {
         const response = await fetch(`${API_BASE_URL}/config`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        currentDirectoriesData = data.scanDirectories || [];
+        scanConfigData = {
+            pins: data.scanDirectories || [],
+            roots: data.roots || [],
+            exclude: data.exclude || [],
+            maxDepth: data.maxDepth,
+        };
+        currentDirectoriesData = scanConfigData.pins;
         renderDirectoryList();
     } catch (error) {
         console.error('Failed to load directory config:', error);
@@ -214,18 +279,61 @@ async function loadDirectoryConfig() {
     }
 }
 
+// Loose path identity for matching a pin against an exclude entry: the server
+// stores excludes resolved (native separators), pins as they were entered.
+function pathKey(p) {
+    const k = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:/.test(k) ? k.toLowerCase() : k;
+}
+
+function isAbsolutePathEntry(p) {
+    return isWindowsPath(p) || p.startsWith('/');
+}
+
+// The modal shows the whole scan config, not just pins: roots are where most
+// projects come from, and "removing" a project hides it (reversibly) rather
+// than deleting anything - so hidden entries are listed with a way back.
 function renderDirectoryList() {
     const container = document.getElementById('currentDirectories');
-    if (currentDirectoriesData.length === 0) {
-        container.innerHTML = '<div class="directory-item"><div class="directory-path">No directories configured</div></div>';
-        return;
-    }
-    container.innerHTML = currentDirectoriesData.map(dir => `
+    const { pins, roots, exclude } = scanConfigData;
+    const hiddenKeys = new Set(exclude.filter(isAbsolutePathEntry).map(pathKey));
+    const pinKeys = new Set(pins.map(pathKey));
+    const hiddenOnly = exclude.filter((e) => isAbsolutePathEntry(e) && !pinKeys.has(pathKey(e)));
+    const nameFilters = exclude.filter((e) => !isAbsolutePathEntry(e));
+
+    const heading = (text, note) => `
+        <div style="margin: 14px 0 6px; font-weight: 600; color: var(--text-primary);">${text}
+            ${note ? `<span style="font-weight: 400; font-size: 12px; color: var(--text-secondary);"> — ${note}</span>` : ''}
+        </div>`;
+    const empty = (text) =>
+        `<div class="directory-item"><div class="directory-path" style="color: var(--text-secondary);">${text}</div></div>`;
+    const row = (path, button, dim) => `
         <div class="directory-item">
-            <div class="directory-path">${escapeHtml(dir)}</div>
-            <button class="remove-directory-btn" onclick="removeDirectory('${escapeJsStr(dir)}')">🗑️ Remove</button>
-        </div>
-    `).join('');
+            <div class="directory-path"${dim ? ' style="opacity: 0.6;"' : ''}>${escapeHtml(path)}</div>
+            ${button || ''}
+        </div>`;
+    const hideBtn = (p) =>
+        `<button type="button" class="remove-directory-btn" onclick="hideDirectoryEntry('${escapeJsStr(p)}')" title="Hide this project (reversible)">🙈 Hide</button>`;
+    const unhideBtn = (p) =>
+        `<button type="button" class="remove-directory-btn" onclick="unhideDirectoryEntry('${escapeJsStr(p)}')" title="Show this project again">↩️ Unhide</button>`;
+
+    let html = heading('Auto-scanned roots', `searched ${scanConfigData.maxDepth ?? 3} levels deep; edit <code>server/directories.json</code> to change`);
+    html += roots.length ? roots.map((r) => row(r)).join('') : empty('No roots configured');
+
+    html += heading('Pinned projects', 'added individually below');
+    html += pins.length
+        ? pins.map((p) => hiddenKeys.has(pathKey(p)) ? row(p, unhideBtn(p), true) : row(p, hideBtn(p))).join('')
+        : empty('No pinned projects');
+
+    if (hiddenOnly.length) {
+        html += heading('Hidden projects', 'found by a root scan, hidden by you');
+        html += hiddenOnly.map((p) => row(p, unhideBtn(p), true)).join('');
+    }
+    if (nameFilters.length) {
+        html += heading('Skipped folder names', 'from <code>exclude</code> in directories.json');
+        html += row(nameFilters.join(', '));
+    }
+    container.innerHTML = html;
 }
 
 async function addDirectory() {
@@ -255,46 +363,47 @@ async function addDirectory() {
     }
 }
 
-async function removeDirectory(directory) {
-    if (!confirm(`Are you sure you want to remove "${directory}" from the scan list?`)) return;
+async function postDirectoryChange(method, url, body, okMessage) {
     try {
-        const response = await fetch(`${API_BASE_URL}/directories`, {
-            method: 'DELETE',
+        const response = await fetch(url, {
+            method,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ directory }),
+            body: JSON.stringify(body),
         });
-        const data = await response.json();
-        if (data.success) {
-            showNotification(`Removed: ${directory}`, 'success');
-            loadDirectoryConfig();
-        } else {
-            showNotification(data.error, 'error');
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data.success) {
+            showNotification(okMessage, 'success');
+            await loadDirectoryConfig();
+            return true;
         }
+        showNotification(data.error || `Request failed (HTTP ${response.status})`, 'error');
     } catch (error) {
-        console.error('Error removing directory:', error);
-        showNotification('Failed to remove directory', 'error');
+        console.error('Directory change failed:', error);
+        showNotification('Could not reach the backend', 'error');
     }
+    return false;
 }
 
-async function resetToDefaults() {
-    if (!confirm('Reset to default directories? This will remove all custom directories.')) return;
-    try {
-        const response = await fetch(`${API_BASE_URL}/directories`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ directories: [] }),
-        });
-        const data = await response.json();
-        if (data.success) {
-            showNotification('Directories reset to defaults', 'success');
-            loadDirectoryConfig();
-        } else {
-            showNotification(data.error, 'error');
-        }
-    } catch (error) {
-        console.error('Error resetting directories:', error);
-        showNotification('Failed to reset directories', 'error');
+// Hiding never deletes a pin or touches the folder: the path goes on the
+// exclude list and can be brought back with Unhide.
+function hideDirectoryEntry(directory) {
+    return postDirectoryChange('DELETE', `${API_BASE_URL}/directories`, { directory }, `🙈 Hidden: ${directory}`);
+}
+
+function unhideDirectoryEntry(directory) {
+    return postDirectoryChange('POST', `${API_BASE_URL}/directories/restore`, { directory }, `↩️ Restored: ${directory}`);
+}
+
+// Kept under its old name for the pages' existing buttons. There are no
+// built-in defaults to reset to - this clears the pinned list, nothing else.
+function resetToDefaults() {
+    const count = scanConfigData.pins.length;
+    if (count === 0) {
+        showNotification('There are no pinned projects to clear', 'info');
+        return;
     }
+    if (!confirm(`Remove all ${count} pinned project${count === 1 ? '' : 's'} from the list?\n\nAuto-scanned roots and hidden projects are not affected, and no folders are deleted. This cannot be undone from here.`)) return;
+    return postDirectoryChange('PUT', `${API_BASE_URL}/directories`, { directories: [] }, `Cleared ${count} pinned project${count === 1 ? '' : 's'}`);
 }
 
 // --- Tag Management ---

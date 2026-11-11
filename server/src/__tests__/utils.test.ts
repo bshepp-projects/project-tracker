@@ -61,8 +61,16 @@ describe('isAllowedOrigin', () => {
     expect(isAllowedOrigin(undefined)).toBe(true);
   });
 
-  it('allows the null origin (file:// pages — the documented workflow)', () => {
-    expect(isAllowedOrigin('null')).toBe(true);
+  it('rejects the null origin unless file:// pages are explicitly allowed', () => {
+    // Any website can produce Origin "null" from a sandboxed iframe.
+    expect(isAllowedOrigin('null')).toBe(false);
+    expect(isAllowedOrigin('null', { allowNullOrigin: true })).toBe(true);
+  });
+
+  it('allows the IPv6 loopback origin and configured extra hosts', () => {
+    expect(isAllowedOrigin('http://[::1]:3001')).toBe(true);
+    expect(isAllowedOrigin('http://tracker.lan')).toBe(false);
+    expect(isAllowedOrigin('http://tracker.lan', { extraHosts: ['tracker.lan'] })).toBe(true);
   });
 
   it('allows localhost / 127.0.0.1 origins on any port', () => {

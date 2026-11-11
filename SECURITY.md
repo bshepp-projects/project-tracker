@@ -22,6 +22,8 @@ For issues that could affect users running the tool locally (e.g., path traversa
 
 When using Project Tracker:
 - The server binds to `localhost` by default and is not accessible from other machines
+- Requests are refused unless their `Host` (and `Origin`, when present) is a loopback name or listed in `ALLOWED_HOSTS`, so other websites and DNS-rebinding attacks cannot drive the API through your browser
+- Pages opened from disk (`file://`) are refused unless `ALLOW_FILE_ORIGIN=1` is set
 - Directory paths you configure are stored in `server/directories.json`
 - No data is sent to external services
 

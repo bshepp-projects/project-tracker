@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { spawn } from 'child_process';
 import { isLoopbackAddress, isPathWithinScanDirs } from '../utils';
 import { buildActionCommand, isActionName } from '../services/action-command';
+import { findVenvDir } from '../services/project-analyzer';
 
 export interface ActionsRouterOptions {
   /** ENABLE_LOCAL_ACTIONS flag. */
@@ -35,7 +36,7 @@ export function createActionsRouter(opts: ActionsRouterOptions): Router {
     res.json({ enabled: gateOpen(req.socket.remoteAddress) });
   });
 
-  router.post('/actions/:action', (req, res) => {
+  router.post('/actions/:action', async (req, res) => {
     try {
       const action = req.params.action;
       if (!isActionName(action)) {
@@ -65,7 +66,10 @@ export function createActionsRouter(opts: ActionsRouterOptions): Router {
         return;
       }
 
-      const cmd = buildActionCommand(action, projectPath, platform);
+      // Resolved here, never taken from the client: only a directory name
+      // from a fixed candidate list can end up in the command text.
+      const venvDir = action === 'activate-venv' ? await findVenvDir(projectPath) : null;
+      const cmd = buildActionCommand(action, projectPath, platform, venvDir ?? 'venv');
       if (cmd.kind === 'copy') {
         res.json({ success: true, mode: 'copy', text: cmd.text });
         return;

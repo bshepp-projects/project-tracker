@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Host and Origin checks**: requests are now refused (403) unless the `Host` header is loopback or in `ALLOWED_HOSTS`, and unless any `Origin` header is likewise trusted. Previously an untrusted origin only lost the CORS header — the request still ran — and there was no defence against DNS rebinding.
+- **`file://` pages are refused by default.** Their `Origin: null` can be produced by any website through a sandboxed iframe, which let arbitrary sites read the project list and call write endpoints (and the action bridge, when enabled). Opt back in with `ALLOW_FILE_ORIGIN=1`.
+- **Inline-handler escaping**: `escapeJsStr()` now escapes for both the HTML and JS parsers. A folder or tag name containing an entity such as `&#39;` could previously break out of an `onclick` string.
+- Tag lists are validated server-side (strings only, length and count limits).
+- `npm audit fix`: 0 known advisories in runtime dependencies.
+
+### Changed
+- **The server now serves the frontend.** Open `http://localhost:3001/` instead of the HTML file. Pages call the API relative to their own URL, so changing `PORT` or running behind a reverse proxy needs no frontend edit.
+- **Reverse-proxy deployments must set `ALLOWED_HOSTS`** to the hostname/IP users browse to.
+- Directory manager shows the whole scan config (roots, pins, hidden projects, skipped names). "Remove" is now "Hide"/"Unhide", matching what the backend does; "Reset to Defaults" is now "Clear Pinned Projects".
+- `hasVenv` means a real virtualenv directory exists (and which one, `venvDir`); a bare `requirements.txt` no longer shows the Venv button.
+- Category/status heuristics match whole words: "email" and "main" are no longer AI projects, `product.js` no longer marks a project Production, and "app" alone no longer means Mobile.
+- Copy-fallback commands no longer `source venv/bin/activate` unconditionally and use PowerShell-compatible syntax for Windows paths.
+
+### Fixed
+- Failed saves were reported as success: config and user-data writes now return a 500 and roll back in-memory state.
+- A corrupt `user-data.json` was silently replaced by empty data on the next save; it is now left untouched, reported in the UI, and blocks saving until repaired.
+- Data files are written atomically (temp file + rename). `user-data.json` is now gitignored.
+- Tag routes failed (500) or mis-addressed projects whose path contains `%` (the path was URL-decoded twice).
+- Per-card 🔄 Refresh: the backend ignored `?path=`, so the Projects page ran a full scan and discarded it, and the Git page overwrote the card with a *different* repository. Both endpoints now refresh just the requested item.
+- Git page no longer shows results one scan behind; `/api/git/repos` reports `scanning` truthfully and no longer starts a full scan on every poll.
+- An empty scan result showed sample projects and polled for four minutes; it now shows an empty state.
+- GitHub URLs for repos with `.git` inside the name (e.g. `user.github.io`) were mangled.
+
+### Performance
+- Projects are analyzed 6 at a time with per-project git queries in parallel. Full scan of 169 projects on the development machine: 134s → 18s.
+
+### CI
+- Replaced the Puppeteer jobs that loaded the page via `setContent` (so `shared/` never loaded) and an accessibility job that could not fail, with a smoke test against the running server (`scripts/frontend-smoke.js`).
+
 ## [2.0.0] - 2026-02-19
 
 ### Major Release: TypeScript Conversion, Frontend Modularization & Test Suite

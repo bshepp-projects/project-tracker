@@ -76,7 +76,8 @@ describe('Directories API', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(exclude).toContain(path.resolve(dir));
+      const cfg = await request(app).get('/api/config');
+      expect(cfg.body.exclude).toContain(path.resolve(dir));
     });
 
     it('is idempotent (no duplicate exclude entry on repeat)', async () => {
@@ -88,7 +89,8 @@ describe('Directories API', () => {
       const res = await request(app).delete('/api/directories').send({ directory: dir });
 
       expect(res.status).toBe(200);
-      expect(exclude.filter((e) => e === path.resolve(dir)).length).toBe(1);
+      const cfg = await request(app).get('/api/config');
+      expect(cfg.body.exclude).toEqual([path.resolve(dir)]);
     });
   });
 
@@ -116,7 +118,8 @@ describe('Directories API', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(exclude).not.toContain(path.resolve(dir));
+      const cfg = await request(app).get('/api/config');
+      expect(cfg.body.exclude).not.toContain(path.resolve(dir));
     });
 
     it('is idempotent when the path is not excluded', async () => {

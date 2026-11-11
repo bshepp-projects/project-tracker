@@ -58,24 +58,75 @@ export function isPathWithinScanDirs(targetPath: string, scanDirs: string[]): bo
   });
 }
 
-/**
- * CORS origin allowlist for this localhost tool. Permits non-browser /
- * same-origin requests (no Origin), file:// pages (Origin "null" — the
- * documented "double-click the HTML" workflow), and localhost/127.0.0.1
- * on any port. Everything else is denied so a malicious site the user
- * visits cannot read API responses cross-origin.
- *
- * Note: this limits cross-origin *reads*, not state-changing CSRF; the
- * primary control for that remains binding to localhost only.
- */
-export function isAllowedOrigin(origin: string | undefined): boolean {
-  if (!origin) return true;
-  if (origin === 'null') return true;
+/** Hostnames that always refer to this machine. */
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+
+export interface OriginPolicy {
+  /** Extra hostnames to trust (ALLOWED_HOSTS) - e.g. a reverse proxy's name. */
+  extraHosts?: string[];
+  /** Trust Origin "null" (file:// pages). Off by default - see isAllowedOrigin. */
+  allowNullOrigin?: boolean;
+}
+
+/** Lowercased hostname of a `host[:port]` value, IPv6 brackets stripped; null if unparseable. */
+export function hostnameOf(hostHeader: string | undefined): string | null {
+  if (!hostHeader) return null;
   try {
-    const { hostname } = new URL(origin);
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+    return new URL(`http://${hostHeader}`).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return null;
+  }
+}
+
+function isTrustedHostname(hostname: string, extraHosts: string[] = []): boolean {
+  return (
+    LOCAL_HOSTNAMES.has(hostname) || extraHosts.some((h) => h.toLowerCase() === hostname)
+  );
+}
+
+/**
+ * Host-header allowlist. Defeats DNS rebinding: a hostile site that re-points
+ * its own domain at 127.0.0.1 still sends its own name in `Host`, so the
+ * request is refused even though the browser considers it same-origin.
+ */
+export function isAllowedHost(hostHeader: string | undefined, extraHosts: string[] = []): boolean {
+  const hostname = hostnameOf(hostHeader);
+  return hostname !== null && isTrustedHostname(hostname, extraHosts);
+}
+
+/**
+ * Origin allowlist for this localhost tool. Permits non-browser /
+ * same-origin GETs (no Origin), localhost/127.0.0.1/::1 on any port, and
+ * any configured extra hosts. Everything else is denied.
+ *
+ * Origin "null" is what file:// pages send - but it is also what ANY website
+ * can send from a sandboxed iframe, so trusting it lets arbitrary sites call
+ * the API. It is therefore opt-in (ALLOW_FILE_ORIGIN); the pages are served
+ * by this server instead, which makes them same-origin.
+ */
+export function isAllowedOrigin(origin: string | undefined, policy: OriginPolicy = {}): boolean {
+  if (!origin) return true;
+  if (origin === 'null') return policy.allowNullOrigin === true;
+  try {
+    const hostname = new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return isTrustedHostname(hostname, policy.extraHosts);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Write a file via a temp file + rename so a crash or full disk mid-write
+ * cannot leave a truncated JSON file behind. Throws on failure.
+ */
+export async function writeFileAtomic(filePath: string, data: string): Promise<void> {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  try {
+    await fs.writeFile(tmp, data);
+    await fs.rename(tmp, filePath);
+  } catch (error) {
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
   }
 }
 
@@ -117,3 +168,28 @@ export function normalizeInputPath(
   }
   return path.resolve(p);
 }
+
+/**
+ * Map over `items` running at most `limit` calls at once, preserving order.
+ * Scans spawn several git processes per project; unbounded Promise.all over
+ * a hundred projects would fork hundreds of processes at the same moment.
+ */
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker));
+  return results;
+}
+
+/** How many projects to analyze at once during a scan. */
+export const SCAN_CONCURRENCY = 6;

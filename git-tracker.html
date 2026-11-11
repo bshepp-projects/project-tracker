@@ -354,7 +354,7 @@
                         💡 <strong>Tip:</strong> Add/remove repositories without automatic refreshes. Click "Finish &amp; Refresh Repositories" when you're done to see changes.
                     </p>
                     <div class="directory-section">
-                        <h3>Current Directories</h3>
+                        <h3>Scan Configuration</h3>
                         <div id="currentDirectories" class="directory-list">
                             <!-- Will be populated by JavaScript -->
                         </div>
@@ -618,7 +618,9 @@
         let gitScanPollAttempts = 0;
         async function loadReposFromAPI() {
             try {
-                showNotification('🔍 Scanning git repositories...', 'info');
+                if (gitScanPollAttempts === 0) {
+                    showNotification('🔍 Scanning git repositories...', 'info');
+                }
                 
                 const response = await fetch(`${API_BASE_URL}/git/repos`);
                 
@@ -642,6 +644,12 @@
                         } else {
                             showNotification('⚠️ Git scan is taking a while — reload to check again.', 'warning');
                         }
+                    } else if (data.scanning && gitScanPollAttempts < 40) {
+                        // Showing the previous scan while a fresh one runs —
+                        // check back soon so the page doesn't stay a scan behind.
+                        gitScanPollAttempts++;
+                        showNotification(`🔄 ${reposData.length} repositories — refreshing git status…`, 'info');
+                        setTimeout(loadReposFromAPI, 3000);
                     } else {
                         gitScanPollAttempts = 0;
                         showNotification(`✅ Found ${reposData.length} git repositories!`, 'success');
@@ -704,9 +712,12 @@
             fetch(`${API_BASE_URL}/git/repos?path=${encodeURIComponent(path)}`)
                 .then(response => response.json())
                 .then(data => {
+                    if (!data.success || !Array.isArray(data.repositories) || data.repositories.length === 0) {
+                        throw new Error(data.error || 'No repository data returned');
+                    }
                     // Update just this repo in the global array
                     const repoIndex = reposData.findIndex(r => r.path === path);
-                    if (repoIndex !== -1 && data.repositories && data.repositories.length > 0) {
+                    if (repoIndex !== -1) {
                         reposData[repoIndex] = data.repositories[0];
                         filterRepos(); // Re-render to show updated data
                     }

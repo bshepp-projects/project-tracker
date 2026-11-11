@@ -6,6 +6,32 @@ import type { ProjectAnalyzer } from '../services/project-analyzer';
 import type { DiscoveryResult } from '../services/project-discovery';
 import { isPathWithinScanDirs } from '../utils';
 
+const MAX_TAG_LENGTH = 50;
+const MAX_TAGS_PER_PROJECT = 50;
+
+/**
+ * Validate a client-supplied tag list. Returns the cleaned list (trimmed,
+ * de-duplicated) or an error message. Tags are rendered into every page, so
+ * the server refuses anything that is not a short plain string rather than
+ * relying on each page to cope.
+ */
+export function normalizeTags(input: unknown): string[] | string {
+  if (!Array.isArray(input)) return 'Tags must be an array';
+  if (input.length > MAX_TAGS_PER_PROJECT) {
+    return `Too many tags (max ${MAX_TAGS_PER_PROJECT})`;
+  }
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') return 'Each tag must be a string';
+    const tag = raw.trim();
+    if (!tag) return 'Tags cannot be empty';
+    if (tag.length > MAX_TAG_LENGTH) return `Tag too long (max ${MAX_TAG_LENGTH} characters)`;
+    if (/[\x00-\x1f\x7f]/.test(tag)) return 'Tags cannot contain control characters';
+    if (!out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
 export function createTagsRouter(
   userData: UserData,
   cacheManager: CacheManager,
@@ -31,7 +57,7 @@ export function createTagsRouter(
 
   router.get('/projects/:projectPath/tags', (req, res) => {
     try {
-      const decodedPath = decodeURIComponent(req.params.projectPath);
+      const decodedPath = req.params.projectPath; // Express has already URL-decoded it
 
       if (!isPathWithinScanDirs(decodedPath, validationPaths())) {
         res.status(403).json({ success: false, error: 'Path is outside the configured scan directories' });
@@ -49,14 +75,14 @@ export function createTagsRouter(
 
   router.post('/projects/:projectPath/tags', async (req, res) => {
     try {
-      const { tags } = req.body;
+      const tags = normalizeTags(req.body?.tags);
 
-      if (!Array.isArray(tags)) {
-        res.status(400).json({ success: false, error: 'Tags must be an array' });
+      if (typeof tags === 'string') {
+        res.status(400).json({ success: false, error: tags });
         return;
       }
 
-      const decodedPath = decodeURIComponent(req.params.projectPath);
+      const decodedPath = req.params.projectPath; // Express has already URL-decoded it
 
       if (!isPathWithinScanDirs(decodedPath, validationPaths())) {
         res.status(403).json({ success: false, error: 'Path is outside the configured scan directories' });
@@ -70,8 +96,7 @@ export function createTagsRouter(
         return;
       }
 
-      userData.setTagsForProject(decodedPath, tags);
-      await userData.save();
+      await userData.update(() => userData.setTagsForProject(decodedPath, tags));
 
       console.log(`🏷️ Saved tags for ${decodedPath}: ${tags.join(', ')}`);
       res.json({ success: true, message: 'Tags saved successfully', projectPath: decodedPath, tags });
@@ -87,8 +112,7 @@ export function createTagsRouter(
       const { tagName } = req.params;
       console.log(`🗑️ Removing tag: ${tagName}`);
 
-      const removedFromCount = userData.removeTagFromAll(tagName);
-      await userData.save();
+      const removedFromCount = await userData.update(() => userData.removeTagFromAll(tagName));
 
       cacheManager.removeTag(tagName);
       await cacheManager.saveCache();

@@ -9,6 +9,61 @@ Newest entries first.
 
 ---
 
+## 2026-11-10 — Whole-project evaluation and fixes for what it found
+
+Started as "analyze and evaluate this project"; the ten findings were then
+worked through in order. Not yet committed at the time of writing.
+
+**Trust boundary (the main finding).** The API trusted `Origin: null` (needed
+for the documented double-click-the-HTML workflow) and had no `Host` check.
+Any website can send `null` from a sandboxed iframe, and DNS rebinding makes
+the browser treat an attacker page as same-origin, so a hostile page could
+read the project list and call write endpoints — and the action bridge when
+enabled. Fix: a gate in `app.ts` that *refuses* untrusted `Host`/`Origin`
+(403) rather than just omitting CORS headers; the server now serves the pages
+so they are same-origin; `file://` is opt-in (`ALLOW_FILE_ORIGIN`);
+`ALLOWED_HOSTS` extends trust for proxied deployments. **This changes the
+documented workflow** (open `http://localhost:3001/`, not the file) and
+**Magus needs `ALLOWED_HOSTS` set before its next deploy** or saves will 403.
+
+**Escaping.** `escapeJsStr` backslash-escaped quotes but ran inside HTML
+attributes, where `&#39;` is decoded back to a quote first. Rewritten to emit
+`\xNN` escapes. The new smoke test renders a hostile project; with the old
+function swapped back in, it fails (handlers corrupted). A working exploit
+was not demonstrated, only the break-out.
+
+**Durability.** `user-data.json` — the only irreplaceable file — was not
+gitignored, not written atomically, and a corrupt copy was silently replaced
+with empty data. It now has the same protection `directories.json` already
+had, plus atomic writes and rollback-on-failed-save for both.
+
+**Found along the way** (not in the original ten): per-card Refresh was
+broken on both pages (the Git page replaced the card with a different repo);
+the Git page was always one scan behind; an empty config showed sample
+projects and polled for four minutes; copy-fallback commands sourced a venv
+that might not exist and used bash syntax on Windows; `HOST=localhost` binds
+IPv6-only on this Windows machine, so `127.0.0.1:3001` does not connect
+(left as is — pre-existing, and `localhost` works).
+
+**Performance.** Bounded-concurrency scan (`mapLimit`, 6 at a time) with
+parallel git queries: 134s → 18s for 169 projects here, most of it `gh run
+list` network calls.
+
+**CI.** The frontend jobs tested an unstyled, script-less shell and could not
+fail. Replaced with `scripts/frontend-smoke.js` against the real server. The
+script was run locally with puppeteer-core; the workflow file itself has not
+run on GitHub yet.
+
+**Deliberately not done:** adding/removing `roots` from the UI (still a
+`directories.json` edit); accessibility testing (the old job was removed, not
+replaced); de-duplicating the ~3,000 lines of inline JS across the three
+pages; path-case normalisation of favorites/tags keys on Windows.
+
+**State at session end:** 189 tests / 20 suites passing, build clean,
+`npm audit --omit=dev` clean.
+
+---
+
 ## 2026-07-19 — Claims audit + fixes for what failed it
 
 Full does-it-do-what-it-advertises audit: every README/CLAUDE.md claim
@@ -81,7 +136,7 @@ needs a hand-edited `shared.js`. Tests 141/141.
 **Magus redeploy from scratch.** The old magus deploy no longer exists — the
 box died (PSU) and was rebuilt on Debian 13 (see
 `F:\utility-projects\machines\magus\CLAUDE.md`); it is currently at
-10.0.0.31 (DHCP; normally .48). New deploy is a **git clone** (repo is
+192.168.1.50 (DHCP; normally .48). New deploy is a **git clone** (repo is
 public post-scrub) at `~pilot/project-tracker`: systemd
 `project-tracker.service` runs `server/dist` on 127.0.0.1:3002 (`HOST`
 pinned — bare `localhost` bound only `[::1]` while nginx proxied to IPv4),

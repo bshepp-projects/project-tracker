@@ -5,6 +5,45 @@ import { fileExists } from '../utils';
 import type { GitAnalyzer } from './git-analyzer';
 import type { UserData } from './user-data';
 
+/**
+ * Turn a GitHub remote (ssh or https, with or without a trailing `.git`)
+ * into its browsable https URL. Only a *trailing* `.git` is stripped - the
+ * old first-occurrence replace mangled names like `user.github.io`.
+ */
+export function toGitHubWebUrl(remoteUrl: string): string {
+  return remoteUrl
+    .trim()
+    .replace(/^git@github\.com:/, 'https://github.com/')
+    .replace(/^ssh:\/\/git@github\.com\//, 'https://github.com/')
+    .replace(/\.git\/?$/, '');
+}
+
+/**
+ * Split a project or file name into lowercase word tokens:
+ * "my-APIServer_v2.prod.yml" -> my, api, server, v2, prod, yml.
+ * Heuristics match whole tokens, because substring matching called "main"
+ * and "email" AI projects (they contain "ai") and "product.js" production.
+ */
+export function nameTokens(name: string): Set<string> {
+  const spaced = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return new Set(spaced.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+}
+
+const hasAny = (tokens: Set<string>, words: string[]): boolean => words.some((w) => tokens.has(w));
+
+/** Directory names checked, in order, for a Python virtual environment. */
+export const VENV_DIR_CANDIDATES = ['venv', '.venv', 'env'];
+
+/** Name of the project's virtualenv directory (one containing pyvenv.cfg), or null. */
+export async function findVenvDir(projectPath: string): Promise<string | null> {
+  for (const dir of VENV_DIR_CANDIDATES) {
+    if (await fileExists(path.join(projectPath, dir, 'pyvenv.cfg'))) return dir;
+  }
+  return null;
+}
+
 export class ProjectAnalyzer {
   private tagRules: TagRule[] = [];
 
@@ -27,7 +66,10 @@ export class ProjectAnalyzer {
 
       const hasReadme = fileNames.some((name) => name.startsWith('readme'));
       const hasClaude = fileNames.includes('claude.md');
-      const hasVenv = await this.detectVirtualEnv(projectPath, files);
+      // A real virtualenv on disk - not merely a requirements.txt, which used
+      // to light up a "Venv" button that copied a path that did not exist.
+      const venvDir = await findVenvDir(projectPath);
+      const hasVenv = venvDir !== null;
 
       const technologies = this.detectTechnologies(extensions, fileNames);
       const category = this.detectCategory(extensions, fileNames, projectName);
@@ -45,21 +87,20 @@ export class ProjectAnalyzer {
 
       try {
         if (await fileExists(gitPath)) {
-          const remoteUrl = await this.gitAnalyzer.getRemoteUrl(projectPath);
+          const [remoteUrl, lastCommit, workingTreeStatus, branchStatus] = await Promise.all([
+            this.gitAnalyzer.getRemoteUrl(projectPath),
+            this.gitAnalyzer.getLastCommit(projectPath),
+            this.gitAnalyzer.getWorkingTreeStatus(projectPath),
+            this.gitAnalyzer.getBranchStatus(projectPath),
+          ]);
           if (this.gitAnalyzer.isGitHubRepo(remoteUrl)) {
             isGitHub = true;
-            gitHubUrl = remoteUrl!
-              .replace('git@github.com:', 'https://github.com/')
-              .replace('.git', '');
+            gitHubUrl = toGitHubWebUrl(remoteUrl!);
             githubActions = await this.gitAnalyzer.getGitHubActions(projectPath);
           }
-          const lastCommit = await this.gitAnalyzer.getLastCommit(projectPath);
           if (lastCommit?.date) {
             lastCommitDate = lastCommit.date;
           }
-
-          const workingTreeStatus = await this.gitAnalyzer.getWorkingTreeStatus(projectPath);
-          const branchStatus = await this.gitAnalyzer.getBranchStatus(projectPath);
 
           localVsRemote = {
             isSynced: workingTreeStatus.isClean === true && branchStatus.isSynced,
@@ -89,6 +130,7 @@ export class ProjectAnalyzer {
         hasReadme,
         hasClaude,
         hasVenv,
+        venvDir,
         isGitHub,
         gitHubUrl,
         lastCommitDate,
@@ -133,21 +175,6 @@ export class ProjectAnalyzer {
     return files;
   }
 
-  private async detectVirtualEnv(projectPath: string, files: string[]): Promise<boolean> {
-    try {
-      const entries = await fs.readdir(projectPath);
-      const hasVenvDir = entries.some(
-        (entry) => entry === 'venv' || entry === '.venv' || entry === 'env'
-      );
-      const hasRequirements = files.some(
-        (f) => path.basename(f).toLowerCase() === 'requirements.txt'
-      );
-      return hasVenvDir || hasRequirements;
-    } catch {
-      return false;
-    }
-  }
-
   detectTechnologies(extensions: string[], fileNames: string[]): string {
     const techMap: Record<string, string> = {
       py: 'Python',
@@ -190,24 +217,27 @@ export class ProjectAnalyzer {
   }
 
   detectCategory(extensions: string[], fileNames: string[], projectName: string): string {
-    const name = projectName.toLowerCase();
+    const t = nameTokens(projectName);
 
-    if (name.includes('web') || name.includes('site') || fileNames.includes('index.html')) {
+    if (
+      hasAny(t, ['web', 'website', 'site', 'webapp', 'frontend']) ||
+      fileNames.includes('index.html')
+    ) {
       return 'Web Application';
     }
-    if (name.includes('ai') || name.includes('ml') || name.includes('neural')) {
+    if (hasAny(t, ['ai', 'ml', 'neural', 'llm', 'gpt', 'nlp'])) {
       return 'AI/ML Project';
     }
-    if (name.includes('api') || name.includes('server') || name.includes('backend')) {
+    if (hasAny(t, ['api', 'server', 'backend', 'service'])) {
       return 'Backend Service';
     }
-    if (name.includes('mobile') || name.includes('app')) {
+    if (hasAny(t, ['mobile', 'android', 'ios'])) {
       return 'Mobile Application';
     }
-    if (name.includes('bot') || name.includes('discord') || name.includes('telegram')) {
+    if (hasAny(t, ['bot', 'discord', 'telegram'])) {
       return 'Bot/Automation';
     }
-    if (name.includes('game') || name.includes('unity')) {
+    if (hasAny(t, ['game', 'games', 'unity', 'godot'])) {
       return 'Game Development';
     }
     if (fileNames.includes('setup.py') || fileNames.includes('__init__.py')) {
@@ -227,7 +257,7 @@ export class ProjectAnalyzer {
     if (
       fileNames.includes('dockerfile') ||
       fileNames.includes('docker-compose.yml') ||
-      fileNames.some((name) => name.includes('prod'))
+      fileNames.some((name) => hasAny(nameTokens(name), ['prod', 'production']))
     ) {
       return 'Production';
     }

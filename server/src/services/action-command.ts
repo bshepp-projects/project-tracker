@@ -27,7 +27,9 @@ export function isActionName(value: string): value is ActionName {
 export function buildActionCommand(
   action: ActionName,
   projectPath: string,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  /** Name of the project's virtualenv directory (activate-venv only). */
+  venvDir: string = 'venv'
 ): ActionCommand {
   const isWin = platform === 'win32';
   const isMac = platform === 'darwin';
@@ -79,8 +81,8 @@ export function buildActionCommand(
 
     case 'activate-venv':
       // Cannot inject into the user's shell — always a copy, OS-correct.
-      if (isWin) return { kind: 'copy', text: `${projectPath}\\venv\\Scripts\\activate` };
-      return { kind: 'copy', text: `source "${projectPath}/venv/bin/activate"` };
+      if (isWin) return { kind: 'copy', text: `${projectPath}\\${venvDir}\\Scripts\\activate` };
+      return { kind: 'copy', text: `source "${projectPath}/${venvDir}/bin/activate"` };
 
     default:
       throw new Error(`Unknown action: ${action}`);

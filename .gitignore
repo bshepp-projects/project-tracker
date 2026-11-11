@@ -206,6 +206,7 @@ scan-results.json
 server/projects-cache.json
 server/server.log
 server/directories.json
+server/user-data.json
 
 # Screenshots and demo files (keep examples, ignore temp ones)
 screenshots/temp/

@@ -336,7 +336,7 @@
                 </div>
                 <div class="modal-body">
                     <div class="directory-section">
-                        <h3>Current Directories</h3>
+                        <h3>Scan Configuration</h3>
                         <div id="currentDirectories" class="directory-list">
                             <!-- Will be populated by JavaScript -->
                         </div>
@@ -359,7 +359,7 @@
                     <div class="directory-section">
                         <h3>Quick Actions</h3>
                         <div class="quick-actions">
-                            <button onclick="resetToDefaults()" class="reset-btn">🔄 Reset to Defaults</button>
+                            <button onclick="resetToDefaults()" class="reset-btn">🧹 Clear Pinned Projects</button>
                             <button onclick="loadDirectoryConfig()" class="refresh-btn">🔍 Refresh List</button>
                         </div>
                     </div>
@@ -804,12 +804,12 @@
 
         function launchClaude(path) {
             runProjectAction('launch-claude', path,
-                `cd "${path}" && source venv/bin/activate && claude`);
+                claudeFallbackCommand(path, false));
         }
 
         function launchClaudeYOLO(path) {
             runProjectAction('launch-claude-yolo', path,
-                `cd "${path}" && source venv/bin/activate && claude --dangerously-skip-permissions`);
+                claudeFallbackCommand(path, true));
         }
 
         function refreshProject(path) {
@@ -876,8 +876,9 @@
         function activateVenv(path) {
             // Cannot inject into the user's shell — the bridge returns an
             // OS-correct command to copy; without the bridge, same fallback.
+            const project = projectsData.find(p => p.path === path);
             runProjectAction('activate-venv', path,
-                `cd "${path}" && source venv/bin/activate`);
+                venvFallbackCommand(path, project && project.venvDir));
         }
 
         // copyToClipboard now lives in shared/shared.js

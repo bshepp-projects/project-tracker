@@ -22,10 +22,13 @@ A local tool to find and organize projects across multiple directories.
 cd project-tracker
 cd server && npm install
 npm start
-# Builds TypeScript and starts the server on http://localhost:3001
+# Builds TypeScript and starts the server
 
-# Open project-tracker.html in your browser
+# Then open http://localhost:3001/ in your browser
 ```
+
+The server serves the pages itself. Opening the `.html` files straight from
+disk no longer works by default — see "Security model" below.
 
 Or use the setup script:
 ```bash
@@ -40,7 +43,7 @@ cd server && npm run dev
 
 ## Usage
 
-1. Open `project-tracker.html` in your browser
+1. Open `http://localhost:3001/` in your browser
 2. Configure scan locations (see "Scanning" below) — point `roots` at parent folders and projects are found automatically; "Manage Directories" adds explicit pins
 3. Projects are scanned and displayed with detected info; a line under the stats shows how many were found vs. any configured paths that were unavailable
 4. Use search to filter, click stars to favorite
@@ -161,13 +164,39 @@ All data is local:
 
 No external services, no tracking.
 
+## Security model
+
+The server is meant for one machine and has no login, so it is strict about
+where requests come from:
+
+- It binds to `localhost` by default.
+- Requests are refused (HTTP 403) unless the `Host` header is a loopback name
+  or listed in `ALLOWED_HOSTS`. This stops DNS-rebinding attacks.
+- Requests carrying an `Origin` header are refused unless that origin is
+  loopback or in `ALLOWED_HOSTS`. Other websites you visit cannot call the API.
+- Pages opened from disk (`file://`) are refused by default, because the
+  origin they send (`null`) can be forged by any website. Use
+  `http://localhost:3001/` instead, or start the server with
+  `ALLOW_FILE_ORIGIN=1` if you accept that risk.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3001` | Listen port |
+| `HOST` | `localhost` | Bind address |
+| `ALLOWED_HOSTS` | *(none)* | Comma-separated extra hostnames to trust, e.g. a reverse proxy's name or LAN IP |
+| `ALLOW_FILE_ORIGIN` | off | Let `file://` pages call the API |
+| `ENABLE_LOCAL_ACTIONS` | off | Let the action buttons run commands (loopback only) |
+| `PROJECT_TRACKER_DATA_DIR` | `server/` | Where the JSON data files live |
+
 ## Testing
 
 ```bash
 cd server && npm test
 ```
 
-Unit tests cover the backend services (CacheManager, ProjectAnalyzer, ProjectDiscovery, ClaudeAnalyzer, GitAnalyzer incl. a command-injection regression test, UserData) and the pure helpers (path containment, CORS, loopback, action-command builder). API integration tests (supertest) cover health, favorites, tags, directories, path validation, claude/git/projects routes, CORS, and the action bridge — including a test that it stays inert on a Magus-like `0.0.0.0` host.
+Unit tests cover the backend services (CacheManager, ProjectAnalyzer, ProjectDiscovery, ClaudeAnalyzer, GitAnalyzer incl. a command-injection regression test, UserData) and the pure helpers (path containment, CORS, loopback, action-command builder). API integration tests (supertest) cover health, favorites, tags, directories, path validation, claude/git/projects routes, CORS, and the action bridge — including a test that it stays inert on a Magus-like `0.0.0.0` host. Further suites cover the Host/Origin checks, the static file allowlist, tag validation, save-failure handling and data-file durability, and scan behaviour (concurrency, single-project refresh, heuristics).
+
+`scripts/frontend-smoke.js` loads the three pages from a running server in headless Chrome, fails on any page or console error, and renders a deliberately hostile project to check nothing in it executes. CI runs it; locally it needs `puppeteer` (or `puppeteer-core` plus `PUPPETEER_EXECUTABLE_PATH`).
 
 ## Keyboard Shortcuts
 

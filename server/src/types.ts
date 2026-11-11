@@ -10,6 +10,8 @@ export interface Project {
   hasReadme: boolean;
   hasClaude: boolean;
   hasVenv: boolean;
+  /** Name of the virtualenv directory inside the project, when one exists. */
+  venvDir?: string | null;
   isGitHub: boolean;
   gitHubUrl: string | null;
   lastCommitDate: string | null;
