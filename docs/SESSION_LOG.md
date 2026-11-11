@@ -136,7 +136,7 @@ needs a hand-edited `shared.js`. Tests 141/141.
 **Magus redeploy from scratch.** The old magus deploy no longer exists — the
 box died (PSU) and was rebuilt on Debian 13 (see
 `F:\utility-projects\machines\magus\CLAUDE.md`); it is currently at
-192.168.1.50 (DHCP; normally .48). New deploy is a **git clone** (repo is
+10.0.0.31 (DHCP; normally .48). New deploy is a **git clone** (repo is
 public post-scrub) at `~pilot/project-tracker`: systemd
 `project-tracker.service` runs `server/dist` on 127.0.0.1:3002 (`HOST`
 pinned — bare `localhost` bound only `[::1]` while nginx proxied to IPv4),
