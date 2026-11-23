@@ -225,6 +225,67 @@
             border-left-color: #FF9800;
         }
 
+        .status-neutral { background: #78909C; color: white; }
+
+        .git-filters {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            align-items: center;
+            margin: 12px 0 4px;
+        }
+
+        .git-filters label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.85em;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+
+        .git-filters select {
+            padding: 6px 8px;
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
+            background: var(--input-bg);
+            color: var(--text-light-bg);
+            font-size: 0.95em;
+            max-width: 220px;
+        }
+
+        .result-count {
+            margin-left: auto;
+            font-size: 0.85em;
+            color: var(--text-secondary);
+        }
+
+        .git-error {
+            background: var(--input-bg);
+            border-left: 4px solid var(--git-diverged);
+            padding: 8px 10px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-size: 0.85em;
+            color: var(--text-light-bg);
+            word-break: break-word;
+        }
+
+        .repo-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 15px;
+        }
+
+        .repo-tag {
+            background: var(--button-secondary);
+            color: var(--text-secondary);
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 0.75em;
+        }
+
         .github-icon {
             width: 20px;
             height: 20px;
@@ -266,17 +327,61 @@
 
     <div class="container">
         <h1>🔀 Git Tracker</h1>
-        <div class="subtitle">Repository status dashboard • Branch tracking • GitHub integration</div>
+        <div class="subtitle">Local git status for every repository • ahead/behind is as of each repo's last fetch</div>
         
         <div class="controls">
             <button type="button" class="refresh-btn" onclick="refreshRepos()">🔄 Refresh</button>
             <button type="button" class="tag-btn" onclick="toggleTagManager()">🏷️ Manage Tags</button>
             <button type="button" class="settings-btn" onclick="toggleDirectoryManager()">⚙️ Directories</button>
-            <input type="text" class="search-box" placeholder="🔍 Search repositories by name, technology, branch, status, or path..." onkeyup="filterRepos()" id="searchInput">
+            <input type="text" class="search-box" placeholder="🔍 Search by name, path, branch, commit message, tag, or technology..." oninput="filterRepos()" id="searchInput">
+        </div>
+
+        <div class="git-filters">
+            <label>Status
+                <select id="statusFilter" onchange="filterRepos()">
+                    <option value="all">All</option>
+                    <option value="attention">Needs attention</option>
+                    <option value="dirty">Uncommitted changes</option>
+                    <option value="untracked">Untracked files</option>
+                    <option value="ahead">Unpushed commits (ahead)</option>
+                    <option value="behind">Behind remote</option>
+                    <option value="diverged">Diverged</option>
+                    <option value="noupstream">No upstream branch</option>
+                    <option value="synced">Clean and up to date</option>
+                    <option value="actionsfailing">Actions failing</option>
+                    <option value="error">Git errors</option>
+                </select>
+            </label>
+            <label>Remote
+                <select id="remoteFilter" onchange="filterRepos()">
+                    <option value="all">Any</option>
+                    <option value="github">GitHub</option>
+                    <option value="other">Other remote</option>
+                    <option value="local">Local only</option>
+                </select>
+            </label>
+            <label>Tag
+                <select id="tagFilter" onchange="filterRepos()">
+                    <option value="">Any tag</option>
+                </select>
+            </label>
+            <label>Sort
+                <select id="sortSelect" onchange="filterRepos()">
+                    <option value="name">Name (A–Z)</option>
+                    <option value="attention">Needs attention first</option>
+                    <option value="recent">Last commit (newest)</option>
+                    <option value="oldest">Last commit (oldest)</option>
+                    <option value="changes">Most uncommitted changes</option>
+                    <option value="ahead">Most unpushed commits</option>
+                    <option value="behind">Most behind</option>
+                </select>
+            </label>
+            <button type="button" class="action-btn" onclick="resetControls()" title="Clear the search and all filters">✖ Clear filters</button>
+            <span id="resultCount" class="result-count"></span>
         </div>
         
         <div class="stats" id="stats">
-            <!-- Stats will be dynamically generated: Total Repos + Top 10 Tags -->
+            <!-- Generated: status counts; click a tile to filter -->
         </div>
 
         <div id="loading" class="loading" style="display: none;">Loading repositories...</div>
@@ -391,45 +496,115 @@
         // Repository data will be loaded from backend API
         let reposData = [];
         let filteredRepos = [];
-        let activeTagFilter = null;
-        let currentFilter = 'all';
+        // path -> { tags, technologies } from the projects cache (best effort).
+        let projectMeta = new Map();
+
+        const CONTROLS_KEY = 'gitTrackerControls';
+        const CONTROL_IDS = ['statusFilter', 'remoteFilter', 'tagFilter', 'sortSelect'];
+
+        const isDirty = (r) => (r.uncommittedChanges || 0) > 0;
+        const hasUntracked = (r) => (r.untrackedFiles || 0) > 0;
+        const isAhead = (r) => r.aheadCount > 0;
+        const isBehind = (r) => r.behindCount > 0;
+        const actionsFailing = (r) => !!r.githubActions && r.githubActions.status === 'failure';
+        const noUpstream = (r) => !!r.remoteUrl && !r.gitError && !r.hasUpstream;
+        const isSynced = (r) => r.workingTreeClean === true && r.hasUpstream && !r.upstreamGone && !isAhead(r) && !isBehind(r);
+        const needsAttention = (r) =>
+            !!r.gitError || isDirty(r) || isAhead(r) || isBehind(r) || !!r.upstreamGone || actionsFailing(r);
+
+        const STATUS_FILTERS = {
+            all: () => true,
+            attention: needsAttention,
+            dirty: isDirty,
+            untracked: hasUntracked,
+            ahead: isAhead,
+            behind: isBehind,
+            diverged: (r) => isAhead(r) && isBehind(r),
+            noupstream: (r) => noUpstream(r) || !!r.upstreamGone,
+            synced: isSynced,
+            actionsfailing: actionsFailing,
+            error: (r) => !!r.gitError,
+        };
+
+        const REMOTE_FILTERS = {
+            all: () => true,
+            github: (r) => r.isGitHub,
+            other: (r) => !!r.remoteUrl && !r.isGitHub,
+            local: (r) => !r.remoteUrl,
+        };
+
+        const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        const commitTime = (r) => {
+            const t = r.lastCommit && r.lastCommit.timestamp ? Date.parse(r.lastCommit.timestamp) : NaN;
+            return isNaN(t) ? null : t;
+        };
+        // Repos with no commit date always sort last, whichever direction is chosen.
+        const byCommit = (dir) => (a, b) => {
+            const ta = commitTime(a), tb = commitTime(b);
+            if (ta === null || tb === null) return (ta === null) - (tb === null) || byName(a, b);
+            return dir * (ta - tb) || byName(a, b);
+        };
+        const byNumber = (fn) => (a, b) => fn(b) - fn(a) || byName(a, b);
+        const attentionScore = (r) =>
+            (r.gitError ? 1000 : 0) + (actionsFailing(r) ? 500 : 0) + (isAhead(r) && isBehind(r) ? 200 : 0) +
+            (isBehind(r) ? 100 : 0) + (isAhead(r) ? 50 : 0) + (r.upstreamGone ? 40 : 0) +
+            (isDirty(r) ? 20 : 0) + (hasUntracked(r) ? 5 : 0);
+
+        const SORTS = {
+            name: byName,
+            recent: byCommit(-1),
+            oldest: byCommit(1),
+            changes: byNumber((r) => (r.uncommittedChanges || 0) + (r.untrackedFiles || 0)),
+            ahead: byNumber((r) => r.aheadCount || 0),
+            behind: byNumber((r) => r.behindCount || 0),
+            attention: byNumber(attentionScore),
+        };
+
+        const repoTags = (r) => (projectMeta.get(r.path) || {}).tags || [];
+        const repoTech = (r) => (projectMeta.get(r.path) || {}).technologies || '';
 
         function renderRepos() {
             const reposContainer = document.getElementById('repos');
             const noResultsDiv = document.getElementById('noResults');
-            
+
             if (filteredRepos.length === 0) {
                 reposContainer.innerHTML = '';
+                noResultsDiv.textContent = reposData.length === 0
+                    ? 'No git repositories found yet.'
+                    : 'No repositories match the current search and filters.';
                 noResultsDiv.style.display = 'block';
                 return;
             }
 
             noResultsDiv.style.display = 'none';
-            
+
             reposContainer.innerHTML = filteredRepos.map(repo => {
                 const statusBadges = generateStatusBadges(repo);
                 const actionsStatus = generateActionsStatus(repo);
                 const ePath = escapeJsStr(repo.path);
-                const eRemoteUrl = escapeJsStr(repo.remoteUrl || '');
-                
+                const eGitHubUrl = escapeJsStr(repo.gitHubUrl || '');
+                const tags = repoTags(repo);
+
                 return `
                 <div class="repo-card">
                     <div class="repo-title">
-                        ${repo.isGitHub ? '<svg class="github-icon" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>' : '📁'} 
+                        ${repo.isGitHub ? '<svg class="github-icon" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>' : '📁'}
                         ${escapeHtml(repo.name)}
                     </div>
                     <div class="repo-path">${escapeHtml(repo.path)}</div>
-                    
+
                     <div class="git-status">
                         ${statusBadges}
                     </div>
+
+                    ${repo.gitError ? `<div class="git-error">⚠️ git could not read this repository: ${escapeHtml(repo.gitError)}</div>` : ''}
 
                     ${repo.currentBranch ? `
                     <div class="branch-info">
                         <div class="branch-name">🌿 ${escapeHtml(repo.currentBranch)}</div>
                         <div class="branch-details">
                             ${escapeHtml(repo.branchStatus || 'Status unknown')}
-                            ${repo.totalBranches ? ` • ${repo.totalBranches} total branches` : ''}
+                            ${repo.totalBranches ? ` • ${escapeHtml(repo.totalBranches)} local branch${repo.totalBranches === 1 ? '' : 'es'}` : ''}
                         </div>
                     </div>
                     ` : ''}
@@ -445,14 +620,16 @@
                     ` : ''}
 
                     ${actionsStatus}
-                    
+
+                    ${tags.length ? `<div class="repo-tags">${tags.map(t => `<span class="repo-tag">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+
                     <div class="repo-info">
                         <div class="info-item">
                             <div class="info-label">Remote</div>
                             <div class="info-value">${repo.remoteUrl ? (repo.isGitHub ? 'GitHub' : 'Other') : 'Local Only'}</div>
                         </div>
                         <div class="info-item">
-                            <div class="info-label">Last Activity</div>
+                            <div class="info-label">Last Commit</div>
                             <div class="info-value">${escapeHtml(repo.lastActivity || 'Unknown')}</div>
                         </div>
                         <div class="info-item">
@@ -460,11 +637,11 @@
                             <div class="info-value">${repo.hasGitignore ? '✅ Yes' : '❌ No'}</div>
                         </div>
                     </div>
-                    
+
                     <div class="repo-actions">
                         <button class="action-btn refresh-btn" onclick="refreshRepo('${ePath}')" title="Refresh this repository's git status and information">🔄 Refresh</button>
                         <button class="action-btn open-github" onclick="openFolder('${ePath}')" title="Open repository directory in file explorer">📁 Open</button>
-                        ${repo.isGitHub ? `<button class="action-btn open-github" onclick="openGitHub('${eRemoteUrl}')" title="Open GitHub repository in browser">🔗 GitHub</button>` : ''}
+                        ${repo.isGitHub && repo.gitHubUrl ? `<button class="action-btn open-github" onclick="openGitHub('${eGitHubUrl}')" title="Open the GitHub repository in a new tab">🔗 GitHub</button>` : ''}
                         <button class="action-btn fetch-btn" onclick="gitFetch('${ePath}')" title="Copy 'git fetch' command to clipboard">📥 Fetch</button>
                         ${repo.aheadCount > 0 ? `<button class="action-btn push-btn" onclick="gitPush('${ePath}')" title="Copy 'git push' command to clipboard">📤 Push</button>` : ''}
                         ${repo.behindCount > 0 ? `<button class="action-btn pull-btn" onclick="gitPull('${ePath}')" title="Copy 'git pull' command to clipboard">📥 Pull</button>` : ''}
@@ -476,142 +653,206 @@
 
         function generateStatusBadges(repo) {
             const badges = [];
-            
-            if (repo.aheadCount > 0) {
-                badges.push(`<span class="status-badge status-ahead">↑ ${repo.aheadCount} ahead</span>`);
+            const badge = (cls, text, title) =>
+                badges.push(`<span class="status-badge ${cls}"${title ? ` title="${escapeHtml(title)}"` : ''}>${escapeHtml(text)}</span>`);
+            const sinceFetch = 'Compared with the last fetch — the tracker never fetches, so the remote may have moved since';
+
+            if (repo.gitError) {
+                badge('status-diverged', '⚠ git failed', repo.gitError);
+                return badges.join('');
             }
-            if (repo.behindCount > 0) {
-                badges.push(`<span class="status-badge status-behind">↓ ${repo.behindCount} behind</span>`);
+            if (isAhead(repo)) badge('status-ahead', `↑ ${repo.aheadCount} ahead`, sinceFetch);
+            if (isBehind(repo)) badge('status-behind', `↓ ${repo.behindCount} behind`, sinceFetch);
+            if (isAhead(repo) && isBehind(repo)) badge('status-diverged', '⚡ diverged');
+
+            if (!repo.remoteUrl) {
+                badge('status-neutral', 'local only', 'No origin remote configured');
+            } else if (repo.upstreamGone) {
+                badge('status-behind', 'upstream gone', 'The remote branch this branch tracked no longer exists');
+            } else if (!repo.hasUpstream) {
+                badge('status-neutral', 'no upstream', 'This branch does not track a remote branch, so ahead/behind is unknown');
+            } else if (!isAhead(repo) && !isBehind(repo)) {
+                badge('status-uptodate', '✓ up to date', sinceFetch);
             }
-            if (repo.aheadCount > 0 && repo.behindCount > 0) {
-                badges.push(`<span class="status-badge status-diverged">⚡ diverged</span>`);
-            }
-            if (repo.aheadCount === 0 && repo.behindCount === 0 && repo.remoteUrl) {
-                badges.push(`<span class="status-badge status-uptodate">✓ up to date</span>`);
-            }
-            if (repo.workingTreeClean === false) {
-                badges.push(`<span class="status-badge status-dirty">${escapeHtml(repo.uncommittedChanges || 0)} uncommitted</span>`);
-            }
-            if (repo.untrackedFiles > 0) {
-                badges.push(`<span class="status-badge status-untracked">${escapeHtml(repo.untrackedFiles)} untracked</span>`);
-            }
-            if (repo.workingTreeClean === true && repo.aheadCount === 0) {
-                badges.push(`<span class="status-badge status-clean">✓ clean</span>`);
-            }
-            
+
+            if (isDirty(repo)) badge('status-dirty', `${repo.uncommittedChanges} uncommitted`, 'Tracked files with staged or unstaged changes');
+            if (hasUntracked(repo)) badge('status-untracked', `${repo.untrackedFiles} untracked`);
+            if (repo.workingTreeClean === true) badge('status-clean', '✓ clean', 'No uncommitted changes or untracked files');
+
             return badges.join('');
         }
 
         function generateActionsStatus(repo) {
             if (!repo.githubActions) return '';
-            
+
             const status = repo.githubActions.status;
             let className = 'actions-status';
             let icon = '✅';
             let text = 'Actions Passed';
-            
+
             if (status === 'failure') {
                 className = 'actions-status actions-failed';
                 icon = '❌';
                 text = 'Actions Failed';
-            } else if (status === 'pending') {
+            } else if (status === 'pending' || status === 'in_progress' || status === 'queued') {
                 className = 'actions-status actions-pending';
                 icon = '⏳';
-                text = 'Actions Pending';
+                text = 'Actions Running';
+            } else if (status === 'cancelled') {
+                className = 'actions-status actions-pending';
+                icon = '⚠️';
+                text = 'Actions Cancelled';
+            } else if (status !== 'success') {
+                className = 'actions-status actions-pending';
+                icon = '➖';
+                text = `Actions: ${status}`;
             }
-            
+
             return `
                 <div class="${className}">
-                    <div style="font-weight: 500;">${icon} ${text}</div>
+                    <div style="font-weight: 500;">${icon} ${escapeHtml(text)}</div>
                     <div style="font-size: 0.85em; color: var(--text-secondary); margin-top: 2px;">
-                        ${escapeHtml(repo.githubActions.workflowName || 'GitHub Actions')} • ${escapeHtml(repo.githubActions.lastRun || 'Recently')}
+                        Latest run: ${escapeHtml(repo.githubActions.workflowName || 'GitHub Actions')} • ${escapeHtml(repo.githubActions.lastRun || 'Recently')}
                     </div>
                 </div>
             `;
         }
 
-        function filterRepos() {
-            const searchTerm = document.getElementById('searchInput').value.toLowerCase();
-            
-            filteredRepos = reposData.filter(repo => {
-                const matchesSearch = searchTerm === '' || 
-                    repo.name.toLowerCase().includes(searchTerm) ||
-                    repo.path.toLowerCase().includes(searchTerm) ||
-                    (repo.currentBranch && repo.currentBranch.toLowerCase().includes(searchTerm));
-                
-                const matchesFilter = currentFilter === 'all' || 
-                    (currentFilter === 'ahead' && repo.aheadCount > 0) ||
-                    (currentFilter === 'behind' && repo.behindCount > 0) ||
-                    (currentFilter === 'dirty' && repo.workingTreeClean === false) ||
-                    (currentFilter === 'github' && repo.isGitHub);
-                
-                return matchesSearch && matchesFilter;
-            });
-            
-            renderRepos();
-            updateStats();
+        function controlValue(id, table, fallback) {
+            const el = document.getElementById(id);
+            return el && (!table || Object.prototype.hasOwnProperty.call(table, el.value)) ? el.value : fallback;
         }
 
+        function searchText(repo) {
+            return [
+                repo.name, repo.path, repo.currentBranch, repo.branchStatus, repo.remoteUrl,
+                repo.lastCommit && repo.lastCommit.message, repo.lastCommit && repo.lastCommit.author,
+                repoTech(repo), repoTags(repo).join(' '),
+            ].filter(Boolean).join('\n').toLowerCase();
+        }
+
+        function filterRepos() {
+            const terms = document.getElementById('searchInput').value.toLowerCase().split(/\s+/).filter(Boolean);
+            const status = STATUS_FILTERS[controlValue('statusFilter', STATUS_FILTERS, 'all')];
+            const remote = REMOTE_FILTERS[controlValue('remoteFilter', REMOTE_FILTERS, 'all')];
+            const tag = controlValue('tagFilter', null, '');
+            const sort = SORTS[controlValue('sortSelect', SORTS, 'name')];
+
+            filteredRepos = reposData.filter(repo => {
+                if (!status(repo) || !remote(repo)) return false;
+                if (tag && !repoTags(repo).includes(tag)) return false;
+                if (terms.length === 0) return true;
+                const haystack = searchText(repo);
+                return terms.every(t => haystack.includes(t));
+            }).sort(sort);
+
+            renderRepos();
+            updateStats();
+            saveControls();
+        }
+
+        function saveControls() {
+            try {
+                const state = {};
+                CONTROL_IDS.forEach(id => { state[id] = document.getElementById(id).value; });
+                localStorage.setItem(CONTROLS_KEY, JSON.stringify(state));
+            } catch { /* storage unavailable - controls just won't be remembered */ }
+        }
+
+        function restoreControls() {
+            let state = {};
+            try { state = JSON.parse(localStorage.getItem(CONTROLS_KEY) || '{}') || {}; } catch { state = {}; }
+            CONTROL_IDS.forEach(id => {
+                const el = document.getElementById(id);
+                if (typeof state[id] !== 'string') return;
+                if (id === 'tagFilter') {
+                    if (state[id]) el.dataset.wanted = state[id]; // options arrive with the tag data
+                } else if (Array.from(el.options).some(o => o.value === state[id])) {
+                    el.value = state[id];
+                }
+            });
+        }
+
+        function resetControls() {
+            document.getElementById('searchInput').value = '';
+            document.getElementById('statusFilter').value = 'all';
+            document.getElementById('remoteFilter').value = 'all';
+            const tagSel = document.getElementById('tagFilter');
+            tagSel.value = '';
+            delete tagSel.dataset.wanted;
+            // Sort order is a preference, not a filter - leave it alone.
+            filterRepos();
+        }
+
+        function setStatusFilter(value) {
+            const sel = document.getElementById('statusFilter');
+            sel.value = sel.value === value ? 'all' : value;
+            filterRepos();
+        }
+
+        function updateTagOptions() {
+            const sel = document.getElementById('tagFilter');
+            const wanted = sel.dataset.wanted !== undefined ? sel.dataset.wanted : sel.value;
+            const counts = new Map();
+            reposData.forEach(r => repoTags(r).forEach(t => counts.set(t, (counts.get(t) || 0) + 1)));
+            const tags = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+            sel.innerHTML = '<option value="">Any tag</option>' +
+                tags.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)} (${counts.get(t)})</option>`).join('');
+            if (counts.has(wanted)) {
+                sel.value = wanted;
+                delete sel.dataset.wanted;
+            }
+        }
+
+        // Tags and technologies live in the projects cache, not the git scan.
+        async function loadProjectMeta() {
+            try {
+                const response = await fetch(`${API_BASE_URL}/projects/cached`);
+                const data = await response.json();
+                if (data.success && Array.isArray(data.projects)) {
+                    projectMeta = new Map(data.projects.map(p => [p.path, {
+                        tags: Array.isArray(p.tags) ? p.tags : [],
+                        technologies: typeof p.technologies === 'string' ? p.technologies : '',
+                    }]));
+                }
+            } catch (error) {
+                console.warn('Could not load tags for repositories:', error.message);
+            }
+            updateTagOptions();
+            filterRepos();
+        }
 
         function updateStats() {
             const statsContainer = document.getElementById('stats');
-            
-            // Count all tags from all repos (not just filtered)
-            const tagCounts = {};
-            reposData.forEach(repo => {
-                if (repo.tags && repo.tags.length > 0) {
-                    repo.tags.forEach(tag => {
-                        tagCounts[tag] = (tagCounts[tag] || 0) + 1;
-                    });
-                }
-            });
-            
-            // Sort tags by count and get top 10
-            const sortedTags = Object.entries(tagCounts)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 10);
-            
-            // Clear and rebuild stats container
-            statsContainer.innerHTML = '';
-            
-            // Add Total Repos first
-            const totalDiv = document.createElement('div');
-            totalDiv.className = 'stat-item total-repos';
-            totalDiv.innerHTML = `
-                <div class="stat-number">${filteredRepos.length}</div>
-                <div class="stat-label">Total Repos</div>
-            `;
-            statsContainer.appendChild(totalDiv);
-            
-            // Add top 10 tags
-            sortedTags.forEach(([tag, count]) => {
-                const tagDiv = document.createElement('div');
-                tagDiv.className = `stat-item tag-filter ${activeTagFilter === tag ? 'active' : ''}`;
-                tagDiv.setAttribute('data-tag', tag);
-                tagDiv.innerHTML = `
-                    <div class="stat-number">${count}</div>
-                    <div class="stat-label">${escapeHtml(tag.charAt(0).toUpperCase() + tag.slice(1))}</div>
-                `;
-                tagDiv.addEventListener('click', () => filterByTag(tag));
-                statsContainer.appendChild(tagDiv);
-            });
-        }
-        
-        function filterByTag(tag) {
-            const searchInput = document.getElementById('searchInput');
-            
-            if (activeTagFilter === tag) {
-                // If clicking the same tag, clear the filter
-                activeTagFilter = null;
-                searchInput.value = '';
-            } else {
-                // Set new tag filter
-                activeTagFilter = tag;
-                searchInput.value = tag;
+            const active = controlValue('statusFilter', STATUS_FILTERS, 'all');
+            const count = (fn) => reposData.filter(fn).length;
+
+            // Counts are over every repository, so a tile always says how many
+            // you would get by clicking it (before search / remote / tag narrowing).
+            const tiles = [
+                { key: 'all', label: 'Repositories', n: reposData.length, always: true },
+                { key: 'attention', label: 'Need attention', n: count(needsAttention), always: true },
+                { key: 'dirty', label: 'Uncommitted', n: count(isDirty), always: true },
+                { key: 'untracked', label: 'Untracked files', n: count(hasUntracked) },
+                { key: 'ahead', label: 'Unpushed', n: count(isAhead), always: true },
+                { key: 'behind', label: 'Behind', n: count(isBehind), always: true },
+                { key: 'noupstream', label: 'No upstream', n: count(STATUS_FILTERS.noupstream) },
+                { key: 'actionsfailing', label: 'Actions failing', n: count(actionsFailing) },
+                { key: 'error', label: 'Git errors', n: count(STATUS_FILTERS.error) },
+            ].filter(t => t.always || t.n > 0);
+
+            statsContainer.innerHTML = tiles.map(t => `
+                <div class="stat-item tag-filter ${active === t.key ? 'active' : ''}" onclick="setStatusFilter('${t.key}')" title="Show: ${escapeHtml(t.label)}">
+                    <div class="stat-number">${t.n}</div>
+                    <div class="stat-label">${escapeHtml(t.label)}</div>
+                </div>`).join('');
+
+            const countEl = document.getElementById('resultCount');
+            if (countEl) {
+                countEl.textContent = filteredRepos.length === reposData.length
+                    ? `${reposData.length} repositories`
+                    : `Showing ${filteredRepos.length} of ${reposData.length}`;
             }
-            
-            filterRepos();
-            updateStats(); // Refresh to update active states
         }
 
         // Load repositories from backend API
@@ -632,8 +873,8 @@
                 
                 if (data.success) {
                     reposData = data.repositories;
+                    updateTagOptions();
                     filterRepos();
-                    updateStats();
 
                     if (!data.fromCache) {
                         // First background scan pass not done yet — poll until it lands.
@@ -662,10 +903,9 @@
                 console.warn('Failed to load repositories from API:', error.message);
                 showNotification(`⚠️ Backend offline - ${error.message}`, 'error');
                 
-                // Show empty state
-                reposData = [];
+                // Keep whatever is already on screen; with nothing loaded this
+                // renders the empty state.
                 filterRepos();
-                updateStats();
             }
         }
 
@@ -683,18 +923,14 @@
 
         // Action functions
 
-        function openGitHub(remoteUrl) {
-            if (remoteUrl) {
-                // Convert git URL to web URL
-                let webUrl = remoteUrl
-                    .replace('git@github.com:', 'https://github.com/')
-                    .replace('.git', '');
-                
-                const command = `# Open in browser: ${webUrl}`;
-                navigator.clipboard.writeText(webUrl).then(() => {
-                    showNotification('🔗 GitHub URL copied to clipboard', 'success');
-                });
+        function openGitHub(url) {
+            // The server only ever builds this from a github.com remote, but
+            // never hand window.open anything that is not plain https.
+            if (!/^https:\/\/github\.com\//.test(url)) {
+                showNotification('⚠️ No GitHub web address for this repository', 'warning');
+                return;
             }
+            window.open(url, '_blank', 'noopener');
         }
 
         function refreshRepo(path) {
@@ -771,15 +1007,20 @@
             initializeTheme();
             console.log('Git Tracker page loaded, loading repositories...');
             
+            restoreControls();
+            loadProjectMeta();
             await loadReposFromAPI();
-            currentFilter = 'all';
-            filterRepos();
         });
 
         // Tag management comes from shared.js (real, backed by the tags API);
         // it lists the currently filtered repositories for assignment.
         function tagManagerItems() {
             return filteredRepos.map(r => ({ path: r.path, name: r.name }));
+        }
+
+        // Saved tags show on the cards and in the Tag filter straight away.
+        function onTagsSaved() {
+            loadProjectMeta();
         }
 
         function finishDirectoryManagement() {

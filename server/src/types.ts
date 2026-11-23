@@ -67,6 +67,14 @@ export interface GitRepo {
   lastActivity: string;
   githubActions: GitHubActionsInfo | null;
   dateScanned: string;
+  /** Web URL of the GitHub repository, when the origin remote is GitHub. */
+  gitHubUrl?: string | null;
+  /** The current branch tracks a remote branch (ahead/behind are meaningful). */
+  hasUpstream?: boolean;
+  /** The tracked remote branch no longer exists. */
+  upstreamGone?: boolean;
+  /** Set when git itself failed here, so the numbers above are not trustworthy. */
+  gitError?: string | null;
 }
 
 export interface CommitInfo {
@@ -74,6 +82,8 @@ export interface CommitInfo {
   message: string;
   author: string;
   date: string;
+  /** ISO 8601 committer date, for sorting. */
+  timestamp?: string | null;
 }
 
 export interface BranchStatus {
@@ -83,6 +93,8 @@ export interface BranchStatus {
   behindCount: number;
   isSynced: boolean;
   description: string;
+  hasUpstream?: boolean;
+  upstreamGone?: boolean;
 }
 
 export interface WorkingTreeStatus {

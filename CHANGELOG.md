@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Git Tracker accuracy, sorting and filtering
+- **A failed GitHub Actions run was shown as passed** on all three pages: any completed run was reported as `success`. The run's conclusion is now used (passed / failed / cancelled / running).
+- **A git failure no longer reads as "clean, up to date".** When `git status` fails (timeout, "dubious ownership", damaged repo) the repository carries `gitError` and the card says so.
+- "Up to date" is shown only for a branch that tracks a remote branch; otherwise the card says "no upstream", "upstream gone" or "local only". Ahead/behind is labelled as being as of the last fetch (the tracker never fetches).
+- "Clean" no longer depends on the ahead count; a tree with only untracked files no longer shows "0 uncommitted".
+- Branch count is local branches only (it used to include remote-tracking refs and the `origin/HEAD` pointer).
+- Commit subjects containing `|` or quotes are no longer truncated or altered.
+- The GitHub button opens the repository (it used to copy a URL, and mangled names containing `.git`).
+- Search now really covers what its placeholder says: name, path, branch, commit message, tag, technology.
+- **New:** status / remote / tag filters, seven sort orders, clickable count tiles, remembered between visits. Tags are shown on the cards.
+
 ### Security
 - **Host and Origin checks**: requests are now refused (403) unless the `Host` header is loopback or in `ALLOWED_HOSTS`, and unless any `Origin` header is likewise trusted. Previously an untrusted origin only lost the CORS header — the request still ran — and there was no defence against DNS rebinding.
 - **`file://` pages are refused by default.** Their `Origin: null` can be produced by any website through a sandboxed iframe, which let arbitrary sites read the project list and call write endpoints (and the action bridge, when enabled). Opt back in with `ALLOW_FILE_ORIGIN=1`.

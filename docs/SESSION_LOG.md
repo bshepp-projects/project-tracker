@@ -9,6 +9,23 @@ Newest entries first.
 
 ---
 
+## 2026-11-11 — Git Tracker: claims audit, sort and filter
+
+Asked whether the Git page does and checks what it says. It did not, in several
+places (details in CHANGELOG): failed Actions runs shown as passed (found two
+real ones locally once fixed), git failures shown as clean/up to date, "up to
+date" for branches with no upstream, inflated branch counts, a search box that
+ignored most of what its placeholder listed, tag tiles that could never appear.
+Fixed in `git-analyzer.ts` (`parseBranchHeader`, `actionsStatus`, `getStatus`)
+and the page script; added status/remote/tag filters, sort orders and clickable
+count tiles. Tests: `git-status.test.ts` (real temp repo) and a git-page block
+in `scripts/frontend-smoke.js`.
+
+Known and not fixed in code: on Magus most repositories read as "uncommitted"
+because Linux git sees the CRLF working trees of Windows checkouts as modified
+(`git -c core.autocrlf=true status` there reports 0). That needs a setting on
+the Magus service, not a code change.
+
 ## 2026-11-10 — Whole-project evaluation and fixes for what it found
 
 Started as "analyze and evaluate this project"; the ten findings were then

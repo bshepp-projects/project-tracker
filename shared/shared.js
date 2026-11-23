@@ -589,6 +589,8 @@ async function saveTagChanges() {
         paths.forEach((p) => sharedTagManager.dirty.delete(p));
         showNotification(`Saved tag changes for ${paths.length} project(s)`, 'success');
         toggleTagManager();
+        // Pages that display tags can refresh them (optional hook).
+        if (typeof onTagsSaved === 'function') onTagsSaved();
     } catch (error) {
         showNotification(`❌ Failed to save some tags: ${error.message}`, 'error');
     }

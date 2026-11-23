@@ -691,7 +691,7 @@
             const actions = project.githubActions;
             
             // Check for in-progress runs
-            if (actions.status === 'in_progress' || actions.status === 'queued') {
+            if (actions.status === 'pending' || actions.status === 'in_progress' || actions.status === 'queued') {
                 return { text: '🔄 Running', tooltip: `CI/CD pipeline "${actions.workflowName}" is currently running` };
             }
             

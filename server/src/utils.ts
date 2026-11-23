@@ -193,3 +193,12 @@ export async function mapLimit<T, R>(
 
 /** How many projects to analyze at once during a scan. */
 export const SCAN_CONCURRENCY = 6;
+
+/** git remote URL (ssh or https) -> the repository's GitHub web URL. */
+export function toGitHubWebUrl(remoteUrl: string): string {
+  return remoteUrl
+    .trim()
+    .replace(/^git@github\.com:/, 'https://github.com/')
+    .replace(/^ssh:\/\/git@github\.com\//, 'https://github.com/')
+    .replace(/\.git\/?$/, '');
+}

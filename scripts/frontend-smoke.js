@@ -136,6 +136,94 @@ async function main() {
         console.log(`  hostile-project check: ${xss.handlerCalls} handlers ran, payload executed: ${xss.xss || 'no'}`);
       }
 
+      if (file === 'git-tracker.html') {
+        const git = await page.evaluate(async (hostile) => {
+          document.getElementById('searchInput').value = '';
+          const seen = [];
+          ['openFolder', 'refreshRepo', 'gitFetch', 'gitPush', 'gitPull', 'openGitHub'].forEach((name) => {
+            window[name] = (p) => seen.push([name, p]);
+          });
+          const repo = (over) => ({
+            name: 'r', path: '/r', isGitHub: false, remoteUrl: 'git@example.com:a/b.git', gitHubUrl: null,
+            currentBranch: 'main', branchStatus: 'Up to date', hasUpstream: true, upstreamGone: false,
+            aheadCount: 0, behindCount: 0, workingTreeClean: true, uncommittedChanges: 0, untrackedFiles: 0,
+            totalBranches: 1, lastActivity: 'x', lastCommit: null, githubActions: null, gitError: null, ...over,
+          });
+          const commit = (iso) => ({ hash: 'abcdef12', message: 'm', author: 'a', date: 'd', timestamp: iso });
+          reposData = [
+            repo({ name: 'clean', path: '/clean', lastCommit: commit('2026-01-01T00:00:00Z') }),
+            repo({ name: 'dirty', path: '/dirty', workingTreeClean: false, uncommittedChanges: 3,
+              lastCommit: commit('2026-03-01T00:00:00Z') }),
+            repo({ name: 'ahead', path: '/ahead', aheadCount: 2, branchStatus: '2 ahead',
+              lastCommit: commit('2026-02-01T00:00:00Z') }),
+            repo({ name: 'failing', path: '/failing', isGitHub: true, gitHubUrl: 'https://github.com/a/failing',
+              githubActions: { status: 'failure', workflowName: 'CI', lastRun: 'Today' } }),
+            repo({ name: 'broken', path: '/broken', workingTreeClean: null, hasUpstream: false,
+              gitError: 'fatal: detected dubious ownership' }),
+            repo({ name: 'local', path: '/local', remoteUrl: null, hasUpstream: false, branchStatus: 'No upstream' }),
+            repo({
+              name: hostile.name, path: hostile.path, isGitHub: true, gitHubUrl: hostile.gitHubUrl,
+              currentBranch: hostile.description, branchStatus: hostile.category, aheadCount: 1, behindCount: 1,
+              gitError: null, lastCommit: { hash: hostile.technologies, message: hostile.description,
+                author: hostile.name, date: hostile.category, timestamp: 'not-a-date' },
+              githubActions: { status: hostile.category, workflowName: hostile.name, lastRun: hostile.technologies },
+            }),
+          ];
+          projectMeta = new Map([[hostile.path, { tags: hostile.tags, technologies: hostile.technologies }]]);
+          updateTagOptions();
+
+          const names = () => filteredRepos.map((r) => r.name);
+          const pick = (id, value) => { document.getElementById(id).value = value; filterRepos(); return names(); };
+          const out = { counts: {}, sorts: {} };
+          for (const o of document.getElementById('statusFilter').options) out.counts[o.value] = pick('statusFilter', o.value).length;
+          pick('statusFilter', 'all');
+          out.local = pick('remoteFilter', 'local');
+          pick('remoteFilter', 'all');
+          for (const o of document.getElementById('sortSelect').options) out.sorts[o.value] = pick('sortSelect', o.value);
+          pick('sortSelect', 'name');
+          out.failedShownAsFailed = /Actions Failed/.test(document.getElementById('repos').innerHTML) &&
+            !/Actions Passed/.test(document.getElementById('repos').innerHTML);
+          out.brokenCard = Array.from(document.querySelectorAll('.repo-card'))
+            .find((c) => c.querySelector('.repo-path').textContent === '/broken').textContent;
+
+          document.querySelectorAll('.repo-card button').forEach((el) => el.click());
+          document.querySelectorAll('.repo-card *, #stats *, #tagFilter option').forEach((el) =>
+            el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+          await new Promise((r) => setTimeout(r, 300));
+          out.xss = window.__xss || null;
+          out.injected = document.querySelectorAll('#repos img, #repos svg:not(.github-icon), #repos script, #repos b, #tagFilter b').length;
+          out.wrongArgs = seen.filter(([n, p]) => n === 'openGitHub'
+            ? ![hostile.gitHubUrl, 'https://github.com/a/failing'].includes(p)
+            : !['/clean', '/dirty', '/ahead', '/failing', '/broken', '/local', hostile.path].includes(p));
+          out.handlerCalls = seen.length;
+          resetControls();
+          out.afterReset = names().length;
+          return out;
+        }, HOSTILE);
+
+        const expectCounts = { all: 7, attention: 5, dirty: 1, untracked: 0, ahead: 2, behind: 1, diverged: 1,
+          noupstream: 0, synced: 2, actionsfailing: 1, error: 1 };
+        for (const [k, n] of Object.entries(expectCounts)) {
+          if (git.counts[k] !== n) fail(file, `status filter "${k}" matched ${git.counts[k]}, expected ${n}`);
+        }
+        if (git.local.join() !== 'local') fail(file, `remote filter "local" matched ${git.local}`);
+        const first = (k) => git.sorts[k] && git.sorts[k][0];
+        if (first('recent') !== 'dirty') fail(file, `sort "recent" put ${first('recent')} first`);
+        if (first('oldest') !== 'clean') fail(file, `sort "oldest" put ${first('oldest')} first`);
+        if (first('changes') !== 'dirty') fail(file, `sort "changes" put ${first('changes')} first`);
+        if (first('attention') !== 'broken') fail(file, `sort "attention" put ${first('attention')} first`);
+        if (!git.failedShownAsFailed) fail(file, 'a failed Actions run is not shown as failed');
+        if (!/git failed/.test(git.brokenCard) || /up to date|clean/.test(git.brokenCard)) {
+          fail(file, 'a repository git could not read is shown as clean/up to date');
+        }
+        if (git.xss) fail(file, `XSS payload executed via ${git.xss}`);
+        if (git.injected) fail(file, `${git.injected} injected element(s) on the git page`);
+        if (!git.handlerCalls) fail(file, 'no inline handlers ran on the git page');
+        if (git.wrongArgs.length) fail(file, `handlers received a corrupted value: ${JSON.stringify(git.wrongArgs[0])}`);
+        if (git.afterReset !== 7) fail(file, `Clear filters left ${git.afterReset} of 7 repositories showing`);
+        console.log(`  git filters/sorts check: ${git.handlerCalls} handlers ran, payload executed: ${git.xss || 'no'}`);
+      }
+
       console.log(`${failures.some((f) => f.startsWith(file)) ? 'FAIL' : 'ok  '} ${file}`);
       await page.close();
     }

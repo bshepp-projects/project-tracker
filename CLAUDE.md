@@ -116,6 +116,7 @@ Pages are served by the backend and call the API at `./api` relative to the page
 - `GET /api/claude/projects` - Projects with CLAUDE.md
 - `GET /api/git/repos` - Git repository details. Returns the last scan immediately with an honest `scanning` flag; starts a background rescan unless one finished within 15s (`?refresh=true` forces one)
 - `GET /api/git/repos?path=<repo>` - Re-analyze one repository; returns `{ repositories: [one] }`
+- Each repository reports `hasUpstream`, `upstreamGone`, `gitHubUrl`, `lastCommit.timestamp` (ISO, for sorting) and `gitError` (set when git itself failed — never render such a repo as clean/up to date). `githubActions.status` is `success` / `failure` / `cancelled` / `pending` / other conclusion. Ahead/behind reflects the last fetch; the tracker never fetches.
 
 ## Key Behaviors
 

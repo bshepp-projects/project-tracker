@@ -10,13 +10,8 @@ import type { UserData } from './user-data';
  * into its browsable https URL. Only a *trailing* `.git` is stripped - the
  * old first-occurrence replace mangled names like `user.github.io`.
  */
-export function toGitHubWebUrl(remoteUrl: string): string {
-  return remoteUrl
-    .trim()
-    .replace(/^git@github\.com:/, 'https://github.com/')
-    .replace(/^ssh:\/\/git@github\.com\//, 'https://github.com/')
-    .replace(/\.git\/?$/, '');
-}
+export { toGitHubWebUrl } from '../utils';
+import { toGitHubWebUrl } from '../utils';
 
 /**
  * Split a project or file name into lowercase word tokens:
@@ -87,12 +82,12 @@ export class ProjectAnalyzer {
 
       try {
         if (await fileExists(gitPath)) {
-          const [remoteUrl, lastCommit, workingTreeStatus, branchStatus] = await Promise.all([
+          const [remoteUrl, lastCommit, gitStatus] = await Promise.all([
             this.gitAnalyzer.getRemoteUrl(projectPath),
             this.gitAnalyzer.getLastCommit(projectPath),
-            this.gitAnalyzer.getWorkingTreeStatus(projectPath),
-            this.gitAnalyzer.getBranchStatus(projectPath),
+            this.gitAnalyzer.getStatus(projectPath),
           ]);
+          const { tree: workingTreeStatus, branch: branchStatus } = gitStatus;
           if (this.gitAnalyzer.isGitHubRepo(remoteUrl)) {
             isGitHub = true;
             gitHubUrl = toGitHubWebUrl(remoteUrl!);
@@ -104,7 +99,7 @@ export class ProjectAnalyzer {
 
           localVsRemote = {
             isSynced: workingTreeStatus.isClean === true && branchStatus.isSynced,
-            hasUncommittedChanges: !workingTreeStatus.isClean,
+            hasUncommittedChanges: workingTreeStatus.isClean === false,
             aheadCount: branchStatus.aheadCount || 0,
             behindCount: branchStatus.behindCount || 0,
             description: branchStatus.description || 'Unknown status',
