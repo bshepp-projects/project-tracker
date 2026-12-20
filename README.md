@@ -205,4 +205,4 @@ Unit tests cover the backend services (CacheManager, ProjectAnalyzer, ProjectDis
 
 ## License
 
-MIT
+Apache License 2.0. See [LICENSE](LICENSE). Copyright 2025 Brian Sheppard.

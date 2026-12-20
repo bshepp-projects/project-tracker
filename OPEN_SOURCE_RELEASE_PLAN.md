@@ -17,7 +17,7 @@ This repository is ready to share publicly:
 - ✅ Personal paths removed from fallback data
 - ✅ Default directories set to empty (users add their own)
 - ✅ Documentation complete (README, CONTRIBUTING, DEPLOYMENT, CHANGELOG)
-- ✅ MIT License included
+- ✅ License included (Apache-2.0 since 2026-12-20, MIT before)
 - ✅ .gitignore properly excludes user data files
 
 ## Using This Project
