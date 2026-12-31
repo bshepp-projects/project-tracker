@@ -5,7 +5,7 @@ echo "🚀 Setting up Project Tracker..."
 
 # Check if Node.js is installed
 if ! command -v node &> /dev/null; then
-    echo "❌ Node.js is not installed. Please install Node.js 16+ first."
+    echo "❌ Node.js is not installed. Please install Node.js 20+ first."
     echo "   Visit: https://nodejs.org/"
     exit 1
 fi
