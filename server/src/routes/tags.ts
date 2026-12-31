@@ -41,6 +41,18 @@ export function createTagsRouter(
 ): Router {
   const router = Router();
 
+  /**
+   * Bring cached projects' tags back in line with user data. The pages read
+   * tags from /projects/cached, so a save that only wrote user-data.json was
+   * invisible (and looked lost on reload) until the next full rescan.
+   */
+  const retagCached = (onlyPath?: string): Promise<number> =>
+    cacheManager.patchProjects((project) =>
+      onlyPath !== undefined && project.path !== onlyPath
+        ? null
+        : projectAnalyzer.withUserData(project)
+    );
+
   router.get('/tags', (_req, res) => {
     try {
       // Tags are already aggregated into the cache by the projects scan.
@@ -97,6 +109,7 @@ export function createTagsRouter(
       }
 
       await userData.update(() => userData.setTagsForProject(decodedPath, tags));
+      await retagCached(decodedPath);
 
       console.log(`🏷️ Saved tags for ${decodedPath}: ${tags.join(', ')}`);
       res.json({ success: true, message: 'Tags saved successfully', projectPath: decodedPath, tags });
@@ -113,13 +126,24 @@ export function createTagsRouter(
       console.log(`🗑️ Removing tag: ${tagName}`);
 
       const removedFromCount = await userData.update(() => userData.removeTagFromAll(tagName));
+      await retagCached();
 
-      cacheManager.removeTag(tagName);
-      await cacheManager.saveCache();
+      // Only user-assigned tags can be removed: an auto-detected tag is
+      // re-derived from the project on every scan, so say so instead of
+      // reporting a removal that would silently undo itself.
+      const stillAutoDetected = cacheManager.cache.projects.filter((p) =>
+        (p.tags ?? []).includes(tagName)
+      ).length;
 
       res.json({
         success: true,
-        message: `Tag "${tagName}" removed from ${removedFromCount} project(s)`,
+        message:
+          `Tag "${tagName}" removed from ${removedFromCount} project(s)` +
+          (stillAutoDetected > 0
+            ? `; still auto-detected on ${stillAutoDetected} project(s)`
+            : ''),
+        removedFromCount,
+        stillAutoDetected,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

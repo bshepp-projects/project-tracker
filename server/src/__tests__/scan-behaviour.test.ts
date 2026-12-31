@@ -139,7 +139,8 @@ describe('single-project refresh (?path=)', () => {
       { path: '/other', name: 'other', tags: [] } as unknown as Project,
     ];
     cacheManager.cache.timestamp = 12345;
-    const app = createTestApp({ cacheManager, scanDirectories: [dir] });
+    // `hidden` reflects the live exclude list, not whatever flag the cache holds.
+    const app = createTestApp({ cacheManager, scanDirectories: [dir], scanExclude: [dir] });
 
     const res = await request(app).get('/api/projects').query({ path: dir });
 
@@ -147,7 +148,8 @@ describe('single-project refresh (?path=)', () => {
     expect(res.body.projects).toHaveLength(1);
     expect(res.body.projects[0].path).toBe(dir);
     expect(res.body.projects[0].technologies).toContain('Node.js');
-    expect(res.body.projects[0].hidden).toBe(true); // hidden flag carried over
+    expect(res.body.projects[0].hidden).toBe(true);
+    expect(res.body.projects[0].autoTags).toEqual(expect.arrayContaining(['development', 'backend']));
     expect(cacheManager.cache.projects[0].name).toBe(path.basename(dir));
     expect(cacheManager.cache.projects[1].name).toBe('other');
     expect(cacheManager.cache.timestamp).toBe(12345);

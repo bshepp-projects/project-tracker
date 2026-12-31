@@ -1,13 +1,11 @@
 import { Router } from 'express';
 import fs from 'fs/promises';
-import type { CacheManager } from '../services/cache-manager';
 import { isPathWithinScanDirs, normalizeInputPath } from '../utils';
 
 export function createDirectoriesRouter(
   getScanDirectories: () => string[],
   setScanDirectories: (dirs: string[]) => void,
   saveDirectories: () => Promise<void>,
-  cacheManager: CacheManager,
   getExclude: () => string[],
   setExclude: (e: string[]) => void,
   validationPaths: () => string[],
@@ -15,6 +13,12 @@ export function createDirectoriesRouter(
   getMaxDepth: () => number = () => 3
 ): Router {
   const router = Router();
+
+  // None of these routes touch the projects cache. /projects/cached compares
+  // the cache with what discovery finds and reads `hidden` from the live
+  // exclude list, so a hide/unhide shows at once and an added or removed pin
+  // triggers a background rescan - without first emptying the page of every
+  // other project for the length of a full scan.
 
   router.get('/config', (_req, res) => {
     res.json({
@@ -70,7 +74,6 @@ export function createDirectoriesRouter(
         setScanDirectories(scanDirs); // not persisted - do not pretend it was
         throw error;
       }
-      await cacheManager.invalidateCache();
 
       console.log(`✅ Added directory: ${directory}`);
       res.json({ success: true, message: 'Directory added successfully', scanDirectories: updated });
@@ -112,7 +115,6 @@ export function createDirectoriesRouter(
           setExclude(exclude);
           throw error;
         }
-        await cacheManager.invalidateCache();
       }
 
       console.log(`🙈 Hidden project: ${target}`);
@@ -155,7 +157,6 @@ export function createDirectoriesRouter(
           setExclude(exclude);
           throw error;
         }
-        await cacheManager.invalidateCache();
       }
 
       console.log(`↩️ Restored project: ${target}`);
@@ -207,7 +208,6 @@ export function createDirectoriesRouter(
         setScanDirectories(previous);
         throw error;
       }
-      await cacheManager.invalidateCache();
 
       console.log(`🔄 Updated directories: ${directories.length} total`);
       res.json({

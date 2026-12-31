@@ -122,6 +122,7 @@ export class ProjectAnalyzer {
         category,
         tags: mergedTags,
         userTags,
+        autoTags,
         hasReadme,
         hasClaude,
         hasVenv,
@@ -141,6 +142,39 @@ export class ProjectAnalyzer {
       console.warn(`Error analyzing project ${projectName}:`, msg);
       return null;
     }
+  }
+
+  /**
+   * The auto-detected tags of an already-analyzed project. They depend only
+   * on fields the cache stores, so a cached project's tags can be recombined
+   * with new user tags without rescanning it.
+   */
+  autoTagsFor(project: Pick<Project, 'status' | 'technologies' | 'category' | 'name' | 'path'>): string[] {
+    return this.generateTags(
+      project.status ?? '',
+      project.technologies ?? '',
+      project.category ?? '',
+      project.name ?? '',
+      project.path ?? ''
+    );
+  }
+
+  /**
+   * Re-derive the fields that come from user data (tags, favorite) for an
+   * analyzed project. Used when user data changes after the analysis - a tag
+   * saved while a slow scan is running, or a cached entry being brought up to
+   * date - so the result never reports tags that are no longer on disk.
+   */
+  withUserData(project: Project): Project {
+    const autoTags = this.autoTagsFor(project);
+    const userTags = this.userData.getTagsForProject(project.path);
+    return {
+      ...project,
+      autoTags,
+      userTags,
+      tags: [...new Set([...autoTags, ...userTags])],
+      isFavorite: this.userData.isFavorite(project.path),
+    };
   }
 
   private async getFilesRecursively(dir: string, files: string[] = []): Promise<string[]> {

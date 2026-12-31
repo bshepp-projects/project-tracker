@@ -294,7 +294,7 @@
     <div id="initialLoader" class="initial-loader">
         <div class="loader-content">
             <div class="loader-spinner"></div>
-            <div class="loader-text">🗂️ Project Tracker</div>
+            <div class="loader-text">🤖 Claude Tracker</div>
             <div class="loader-subtext">Scanning your projects...</div>
         </div>
     </div>
@@ -324,7 +324,7 @@
             <button type="button" class="refresh-btn" onclick="refreshProjects()">🔄 Refresh</button>
             <button type="button" class="tag-btn" onclick="toggleTagManager()">🏷️ Manage Tags</button>
             <button type="button" class="settings-btn" onclick="toggleDirectoryManager()">⚙️ Directories</button>
-            <input type="text" class="search-box" placeholder="🔍 Search Claude projects by name, technology, category, tags, or path..." onkeyup="filterProjects()" id="searchInput">
+            <input type="text" class="search-box" placeholder="🔍 Search Claude projects by name, role, type, technology, tags, or path..." oninput="filterProjects()" id="searchInput">
         </div>
         
         <!-- Directory Management Modal -->
@@ -363,6 +363,10 @@
                             <button onclick="loadDirectoryConfig()" class="refresh-btn">🔍 Refresh List</button>
                         </div>
                     </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" onclick="finishDirectoryChanges()" class="finish-btn">✅ Finish &amp; Refresh Projects</button>
+                    <button type="button" onclick="toggleDirectoryManager()" class="cancel-btn">Cancel</button>
                 </div>
             </div>
         </div>
@@ -437,110 +441,132 @@
 
     <script src="shared/shared.js"></script>
     <script>
-
-        // Fallback project data - shown only when backend is unavailable
-        // When the backend is running, this is replaced with your actual scanned projects
+        // Fallback project data - shown only when the backend is unreachable.
+        // When the backend is running, this is replaced with your scanned projects.
         let projectsData = [
             {
                 name: "Example Claude Project",
                 path: "/home/user/projects/example-claude-project",
-                description: "A sample project with CLAUDE.md to demonstrate the Claude Tracker interface. Add your own directories via 'Manage Directories' when the backend is running.",
-                status: "Development",
-                technologies: "Python, FastAPI",
-                category: "AI Development",
-                tags: ["development", "ai", "backend"],
-                hasReadme: true,
-                hasClaude: true,
-                hasVenv: true,
-                lastUpdated: "2024"
+                claudeRole: "Sample data — start the backend to scan your real projects.",
+                hasClaudeFile: true,
+                hasClaudeDir: true,
+                permissionCount: 3,
+                lastActivity: "2024-01-15T00:00:00.000Z",
+                status: "Configured",
+                projectType: "AI/ML"
             },
             {
                 name: "Example Web Project",
                 path: "/home/user/projects/example-web-project",
-                description: "Another sample project. Projects with CLAUDE.md files will appear here when scanned.",
-                status: "Production",
-                technologies: "JavaScript, React, Node.js",
-                category: "Web Application",
-                tags: ["production", "web", "frontend"],
-                hasReadme: true,
-                hasClaude: true,
-                hasVenv: false,
-                lastUpdated: "2024"
+                claudeRole: "Sample data — projects with a CLAUDE.md file appear here when scanned.",
+                hasClaudeFile: true,
+                hasClaudeDir: false,
+                permissionCount: 0,
+                lastActivity: "2024-01-15T00:00:00.000Z",
+                status: "Partial Setup",
+                projectType: "Web Development"
             }
         ];
+        const fallbackProjects = [...projectsData];
+        let backendLoaded = false;
 
-        let currentFilter = 'all';
         let filteredProjects = [...projectsData];
+        let activeTagFilter = null;
+
+        // The Claude scan only knows about CLAUDE.md / .claude. Tags,
+        // technologies and the git summary come from the projects cache;
+        // until a project has been scanned there, its card says so rather
+        // than claiming "no remote" or "no CI".
+        let projectMeta = new Map();
+        const metaOf = (project) => projectMeta.get(project.path) || null;
+        const tagsOf = (project) => (metaOf(project) || {}).tags || [];
+        const techOf = (project) => (metaOf(project) || {}).technologies || '';
+        const PENDING = { text: '⏳ Scanning…', tooltip: 'Waiting for the project scan to reach this project' };
 
         function renderProjects() {
             const projectsContainer = document.getElementById('projects');
             const noResultsDiv = document.getElementById('noResults');
-            
+
             if (filteredProjects.length === 0) {
                 projectsContainer.innerHTML = '';
+                noResultsDiv.textContent = projectsData.length === 0
+                    ? 'No projects with a CLAUDE.md file or a .claude directory were found.'
+                    : 'No projects match your search criteria.';
                 noResultsDiv.style.display = 'block';
                 return;
             }
 
             noResultsDiv.style.display = 'none';
-            
+
             projectsContainer.innerHTML = filteredProjects.map(project => {
                 const ePath = escapeJsStr(project.path);
-                const eUrl = escapeJsStr(project.gitHubUrl || '');
+                const meta = metaOf(project);
+                const eUrl = escapeJsStr((meta && meta.gitHubUrl) || '');
+                const cicd = meta ? getCICDStatus(meta) : PENDING;
+                const sync = meta ? getSyncStatus(meta) : PENDING;
+                const status = project.status || 'Unknown';
+                const projectType = project.projectType || 'General';
+                const lastActivity = project.lastActivity ? new Date(project.lastActivity) : null;
+                const favorite = isFavorite(project.path);
                 return `
                 <div class="project-card">
-                    <div class="favorite-star ${isFavorite(project.path) ? 'favorited' : ''}" onclick="toggleFavorite('${ePath}'); event.stopPropagation();" title="Add to favorites">
-                        ${isFavorite(project.path) ? '★' : '☆'}
+                    <div class="favorite-star ${favorite ? 'favorited' : ''}" onclick="toggleFavorite('${ePath}'); event.stopPropagation();" title="${favorite ? 'Remove from favorites' : 'Add to favorites'}">
+                        ${favorite ? '★' : '☆'}
                     </div>
                     <div class="project-title">🤖 ${escapeHtml(project.name)}</div>
                     <div class="project-path">${escapeHtml(project.path)}</div>
                     <div class="project-description">${escapeHtml(project.claudeRole || 'Claude-enabled project')}</div>
-                    
+
                     <div class="project-tags">
-                        <span class="tag ${escapeHtml(project.status.toLowerCase().replace(' ', '-'))}">${escapeHtml(project.status)}</span>
-                        <span class="tag ${escapeHtml(project.projectType.toLowerCase().replace(/[^a-z0-9]/g, '-'))}">${escapeHtml(project.projectType)}</span>
+                        <span class="tag ${escapeHtml(status.toLowerCase().replace(/[^a-z0-9]/g, '-'))}">${escapeHtml(status)}</span>
+                        <span class="tag ${escapeHtml(projectType.toLowerCase().replace(/[^a-z0-9]/g, '-'))}">${escapeHtml(projectType)}</span>
+                        ${tagsOf(project).map(tag => `<span class="tag ${escapeHtml(tag)}">${escapeHtml(tag)}</span>`).join('')}
                     </div>
-                    
+
                     <div class="project-info">
                         <div class="info-item">
                             <div class="info-label">Status</div>
-                            <div class="info-value" title="Project development status (Production, Development, or Research)">${escapeHtml(project.status)}</div>
+                            <div class="info-value" title="Active: CLAUDE.md and .claude, changed in the last 7 days · Configured: both, older · Partial Setup: CLAUDE.md only · Directory Only: .claude only">${escapeHtml(status)}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Project Type</div>
-                            <div class="info-value" title="Project category and type based on detected files and Claude configuration">${escapeHtml(project.projectType)}</div>
+                            <div class="info-value" title="Inferred from the Role line in CLAUDE.md">${escapeHtml(projectType)}</div>
+                        </div>
+                        <div class="info-item">
+                            <div class="info-label">Technologies</div>
+                            <div class="info-value" title="Programming languages and technologies detected in this project">${meta ? escapeHtml(meta.technologies || 'Mixed') : PENDING.text}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">CI/CD</div>
-                            <div class="info-value" title="${escapeHtml(getCICDStatus(project).tooltip)}">${getCICDStatus(project).text}</div>
+                            <div class="info-value" title="${escapeHtml(cicd.tooltip)}">${cicd.text}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Sync</div>
-                            <div class="info-value" title="${escapeHtml(getSyncStatus(project).tooltip)}">${getSyncStatus(project).text}</div>
+                            <div class="info-value" title="${escapeHtml(sync.tooltip)}">${sync.text}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Last Commit</div>
-                            <div class="info-value">${escapeHtml(project.lastCommitDate || '❓ Unknown')}</div>
+                            <div class="info-value">${meta ? escapeHtml(meta.lastCommitDate || '➖ None') : PENDING.text}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Permissions</div>
-                            <div class="info-value" title="Number of Claude permissions configured for this project">${escapeHtml(project.permissionCount || 0)} permissions</div>
+                            <div class="info-value" title="Entries in permissions.allow of .claude/settings.local.json">${escapeHtml(project.permissionCount || 0)} permissions</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Last Activity</div>
-                            <div class="info-value">${escapeHtml(new Date(project.lastActivity).toLocaleDateString())}</div>
+                            <div class="info-value" title="When CLAUDE.md (or the .claude directory) was last modified">${escapeHtml(lastActivity && !isNaN(lastActivity) ? lastActivity.toLocaleDateString() : 'Unknown')}</div>
                         </div>
                     </div>
-                    
+
                     <div class="project-actions">
-                        <button class="action-btn refresh-btn" onclick="refreshProject('${ePath}')" title="Refresh this Claude project's data from filesystem">🔄 Refresh</button>
+                        <button class="action-btn refresh-btn" onclick="refreshProject('${ePath}', this)" title="Refresh this Claude project's data from filesystem">🔄 Refresh</button>
                         <button class="action-btn open-folder" onclick="openFolder('${ePath}')" title="Open project directory in file explorer">📁 Open</button>
-                        ${project.hasClaudeFile ? `<button class="action-btn view-readme" onclick="viewClaudeFile('${ePath}')" title="View CLAUDE.md configuration file">📄 CLAUDE.md</button>` : ''}
-                        <button class="action-btn claude-btn" onclick="launchClaude('${ePath}')" title="Launch Claude in this project directory with virtual environment">🚀 Launch Claude</button>
+                        ${project.hasClaudeFile ? `<button class="action-btn view-readme" onclick="viewClaudeFile('${ePath}')" title="Copy the path of CLAUDE.md">📄 CLAUDE.md</button>` : ''}
+                        <button class="action-btn claude-btn" onclick="launchClaude('${ePath}')" title="Launch Claude in this project directory">🚀 Launch Claude</button>
                         <button class="action-btn yolo-btn" onclick="launchClaudeYOLO('${ePath}')" title="Launch Claude with --dangerously-skip-permissions flag">💀 YOLO</button>
-                        ${project.isGitHub ? `<button class="action-btn github-btn" onclick="openGitHub('${eUrl}')" title="Open GitHub repository in browser">🔗 GitHub</button>` : ''}
-                        ${project.hasClaudeDir ? `<button class="action-btn settings-btn" onclick="viewClaudeSettings('${ePath}')" title="View Claude project settings and configuration">⚙️ Settings</button>` : ''}
-                        <button class="action-btn copy-path" onclick="copyPath('${ePath}')" title="Copy full project path to clipboard">📋 Copy</button>
+                        ${meta && meta.isGitHub && meta.gitHubUrl ? `<button class="action-btn github-btn" onclick="openGitHub('${eUrl}')" title="Open GitHub repository in browser">🔗 GitHub</button>` : ''}
+                        ${project.hasClaudeDir ? `<button class="action-btn settings-btn" onclick="viewClaudeSettings('${ePath}')" title="Copy the path of .claude/settings.local.json">⚙️ Settings</button>` : ''}
+                        <button class="action-btn copy-path" onclick="copyPath('${ePath}', this)" title="Copy full project path to clipboard">📋 Copy</button>
                         <button class="action-btn ignore-btn" onclick="ignoreDirectory('${ePath}')" title="Hide this project (reversible via the main page's Show-hidden toggle)">🚫 Hide</button>
                     </div>
                 </div>
@@ -548,64 +574,52 @@
         }
 
         function filterProjects() {
-            const searchTerm = document.getElementById('searchInput').value.toLowerCase();
-            
-            console.log(`Filtering projects: ${projectsData.length} total, currentFilter: ${currentFilter}`);
-            
+            const searchValue = document.getElementById('searchInput').value;
+            const searchTerm = searchValue.trim().toLowerCase();
+            // Typing over a tag filter ends it, so its tile stops looking selected.
+            if (activeTagFilter !== null && searchValue !== activeTagFilter) activeTagFilter = null;
+
             filteredProjects = projectsData.filter(project => {
-                const matchesSearch = searchTerm === '' || 
-                    project.name.toLowerCase().includes(searchTerm) ||
-                    (project.claudeRole && project.claudeRole.toLowerCase().includes(searchTerm)) ||
-                    project.projectType.toLowerCase().includes(searchTerm) ||
-                    project.path.toLowerCase().includes(searchTerm);
-                
-                const matchesFilter = currentFilter === 'all' || 
-                    (currentFilter === 'active' && project.status === 'Active') ||
-                    (currentFilter === 'configured' && project.status === 'Configured') ||
-                    (currentFilter === 'partial' && project.status === 'Partial Setup') ||
-                    (currentFilter === 'web' && project.projectType.includes('Web'));
-                
-                return matchesSearch && matchesFilter;
+                if (searchTerm === '') return true;
+                return [project.name, project.claudeRole, project.projectType, project.status, project.path, techOf(project)]
+                    .some(field => typeof field === 'string' && field.toLowerCase().includes(searchTerm)) ||
+                    tagsOf(project).some(tag => tag.toLowerCase().includes(searchTerm));
             }).sort((a, b) => {
                 // Sort favorites to the top
                 const aIsFavorite = isFavorite(a.path);
                 const bIsFavorite = isFavorite(b.path);
-                
+
                 if (aIsFavorite && !bIsFavorite) return -1;
                 if (!aIsFavorite && bIsFavorite) return 1;
-                
+
                 // If both are favorites or both are not favorites, sort alphabetically by name
                 return a.name.localeCompare(b.name);
             });
-            
-            console.log(`After filtering: ${filteredProjects.length} projects match`);
-            
+
             renderProjects();
             updateStats();
         }
 
-
         function updateStats() {
             const statsContainer = document.getElementById('stats');
-            
-            // Count all tags from all projects (not just filtered)
+
+            // Count tags over all Claude projects (not just the current search),
+            // so a tile says what clicking it would find.
             const tagCounts = {};
             projectsData.forEach(project => {
-                if (project.tags && project.tags.length > 0) {
-                    project.tags.forEach(tag => {
-                        tagCounts[tag] = (tagCounts[tag] || 0) + 1;
-                    });
-                }
+                tagsOf(project).forEach(tag => {
+                    tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+                });
             });
-            
+
             // Sort tags by count and get top 10
             const sortedTags = Object.entries(tagCounts)
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, 10);
-            
+
             // Clear and rebuild stats container
             statsContainer.innerHTML = '';
-            
+
             // Add Total Projects first
             const totalDiv = document.createElement('div');
             totalDiv.className = 'stat-item total-projects';
@@ -614,7 +628,7 @@
                 <div class="stat-label">Total Projects</div>
             `;
             statsContainer.appendChild(totalDiv);
-            
+
             // Add top 10 tags
             sortedTags.forEach(([tag, count]) => {
                 const tagDiv = document.createElement('div');
@@ -629,57 +643,15 @@
             });
         }
 
-        function isFavorite(projectPath) {
-            return favorites.includes(projectPath);
+        // Favorites (state, loading, toggling) live in shared/shared.js.
+        // Favorites sort to the top, so a change re-sorts the list.
+        function onFavoritesChanged() {
+            filterProjects();
         }
 
-        // Load favorites from server (merges with localStorage as fallback)
-        async function loadFavoritesFromServer() {
-            try {
-                const response = await fetch(`${API_BASE_URL}/favorites`);
-                if (response.ok) {
-                    const data = await response.json();
-                    if (data.success && data.favorites) {
-                        favorites = data.favorites;
-                        localStorage.setItem('claudeProjectFavorites', JSON.stringify(favorites));
-                    }
-                }
-            } catch (error) {
-                console.log('Using localStorage favorites (server unavailable)');
-            }
-        }
-
-        async function toggleFavorite(projectPath) {
-            const index = favorites.indexOf(projectPath);
-            const adding = index === -1;
-
-            // Update local state immediately for responsive UI
-            if (adding) {
-                favorites.push(projectPath);
-            } else {
-                favorites.splice(index, 1);
-            }
-            localStorage.setItem('claudeProjectFavorites', JSON.stringify(favorites));
-            renderProjects(); // Re-render to update star and sorting
-
-            // Sync with server in background
-            try {
-                const response = await fetch(`${API_BASE_URL}/favorites`, {
-                    method: adding ? 'POST' : 'DELETE',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ projectPath })
-                });
-                if (!response.ok) {
-                    console.warn('Failed to sync favorite with server');
-                }
-            } catch (error) {
-                console.log('Server sync failed, favorites saved locally');
-            }
-        }
-        
         function filterByTag(tag) {
             const searchInput = document.getElementById('searchInput');
-            
+
             if (activeTagFilter === tag) {
                 // If clicking the same tag, clear the filter
                 activeTagFilter = null;
@@ -689,94 +661,12 @@
                 activeTagFilter = tag;
                 searchInput.value = tag;
             }
-            
+
             filterProjects();
-            updateStats(); // Refresh to update active states
         }
 
+        // getCICDStatus / getSyncStatus / copyPath live in shared/shared.js.
 
-        function viewReadme(path) {
-            // Copy README path to clipboard since browsers can't open local files
-            const readmePath = `${path}/README.md`;
-            copyToClipboard(readmePath, 'README path copied to clipboard! Open in your editor.');
-        }
-
-        function getCICDStatus(project) {
-            // Check if project has GitHub Actions CI/CD info
-            if (!project.githubActions) {
-                return { text: '➖ N/A', tooltip: 'No CI/CD pipeline detected or not a GitHub repository' };
-            }
-            
-            const actions = project.githubActions;
-            
-            // Check for in-progress runs
-            if (actions.status === 'pending' || actions.status === 'in_progress' || actions.status === 'queued') {
-                return { text: '🔄 Running', tooltip: `CI/CD pipeline "${actions.workflowName}" is currently running` };
-            }
-            
-            // Check status of last run
-            if (actions.status === 'success') {
-                return { 
-                    text: '✅ Passing', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline completed successfully (${actions.lastRun})` 
-                };
-            } else if (actions.status === 'failure') {
-                return { 
-                    text: '❌ Failing', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline failed (${actions.lastRun})` 
-                };
-            } else if (actions.status === 'cancelled') {
-                return { 
-                    text: '⚠️ Cancelled', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline was cancelled (${actions.lastRun})` 
-                };
-            }
-            
-            return { 
-                text: '❓ Unknown', 
-                tooltip: `CI/CD pipeline status unknown for "${actions.workflowName || 'Unknown workflow'}"` 
-            };
-        }
-        
-        function getSyncStatus(project) {
-            // Check if project has local vs remote sync info
-            if (!project.localVsRemote) {
-                return { text: '➖ Local', tooltip: 'Local repository only (no remote configured)' };
-            }
-            
-            const sync = project.localVsRemote;
-            
-            // Handle "No upstream" case (local branch not tracking remote)
-            if (sync.description === 'No upstream') {
-                return { text: '🔗 No upstream', tooltip: 'Local branch is not tracking any remote branch' };
-            }
-            
-            // Build status parts for display
-            const parts = [];
-            const tooltipParts = [];
-            if (sync.aheadCount > 0) {
-                parts.push(`↑${sync.aheadCount}`);
-                tooltipParts.push(`${sync.aheadCount} unpushed commits`);
-            }
-            if (sync.behindCount > 0) {
-                parts.push(`↓${sync.behindCount}`);
-                tooltipParts.push(`${sync.behindCount} commits behind remote`);
-            }
-            if (sync.hasUncommittedChanges) {
-                parts.push('📝');
-                tooltipParts.push('uncommitted local changes');
-            }
-            
-            if (parts.length > 0) {
-                return { 
-                    text: `⚠️ ${parts.join(' ')}`, 
-                    tooltip: `Repository out of sync: ${tooltipParts.join(', ')} (${sync.description})`
-                };
-            }
-            
-            return { text: '❓ Unknown', tooltip: `Unable to determine sync status: ${sync.description || 'Unknown'}` };
-        }
-        
         function openGitHub(gitHubUrl) {
             if (gitHubUrl) {
                 window.open(gitHubUrl, '_blank');
@@ -784,22 +674,6 @@
             } else {
                 showNotification('❌ No GitHub URL available', 'error');
             }
-        }
-
-        function copyPath(path) {
-            navigator.clipboard.writeText(path).then(() => {
-                const button = event.target;
-                const originalText = button.textContent;
-                button.textContent = '✅ Copied!';
-                button.style.background = '#4CAF50';
-                
-                setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = '#9C27B0';
-                }, 2000);
-            }).catch(() => {
-                alert('Path copied to clipboard: ' + path);
-            });
         }
 
         function launchClaude(path) {
@@ -812,139 +686,111 @@
                 claudeFallbackCommand(path, true));
         }
 
-        function refreshProject(path) {
-            const button = event.target;
-            const originalText = button.textContent;
-            const originalWidth = button.offsetWidth;
-            
-            // Set fixed width to prevent layout jumping
-            button.style.width = originalWidth + 'px';
-            button.textContent = '🔄 Refreshing...';
-            button.style.background = '#2196F3';
-            button.disabled = true;
-
-            // For Claude projects, refresh all Claude projects and update the specific one
-            // (Claude API doesn't support single project refresh by path)
-            fetch(`${API_BASE_URL}/claude/projects`)
-                .then(response => response.json())
-                .then(data => {
-                    if (data.projects) {
-                        // Find the updated project in the response
-                        const updatedProject = data.projects.find(p => p.path === path);
-                        if (updatedProject) {
-                            // Update just this project in the global array
-                            const projectIndex = projectsData.findIndex(p => p.path === path);
-                            if (projectIndex !== -1) {
-                                projectsData[projectIndex] = updatedProject;
-                                filterProjects(); // Re-render to show updated data
-                            }
-                        }
-                    }
-                    
-                    setTimeout(() => {
-                        button.textContent = '✅ Updated!';
-                        setTimeout(() => {
-                            button.textContent = originalText;
-                            button.style.background = '#17a2b8';
-                            button.style.width = ''; // Remove fixed width
-                            button.disabled = false;
-                        }, 1500);
-                    }, 500);
-                })
-                .catch(error => {
-                    console.error('Error refreshing project:', error);
-                    button.textContent = '❌ Error';
-                    setTimeout(() => {
-                        button.textContent = originalText;
-                        button.style.background = '#17a2b8';
-                        button.style.width = ''; // Remove fixed width
-                        button.disabled = false;
-                    }, 2000);
-                });
-        }
-
         function viewClaudeFile(projectPath) {
-            const claudePath = `${projectPath}/CLAUDE.md`;
-            copyToClipboard(claudePath, 'CLAUDE.md path copied to clipboard! Open in your editor.');
+            copyToClipboard(joinProjectPath(projectPath, 'CLAUDE.md'), 'CLAUDE.md path copied to clipboard! Open in your editor.');
         }
 
         function viewClaudeSettings(projectPath) {
-            const settingsPath = `${projectPath}/.claude/settings.local.json`;
-            copyToClipboard(settingsPath, 'Claude settings path copied to clipboard! Open in your editor.');
+            copyToClipboard(joinProjectPath(projectPath, '.claude', 'settings.local.json'), 'Claude settings path copied to clipboard! Open in your editor.');
         }
 
-        function activateVenv(path) {
-            // Cannot inject into the user's shell — the bridge returns an
-            // OS-correct command to copy; without the bridge, same fallback.
-            const project = projectsData.find(p => p.path === path);
-            runProjectAction('activate-venv', path,
-                venvFallbackCommand(path, project && project.venvDir));
+        // Tags, technologies and git summaries for the cards (best effort: a
+        // failure here leaves the Claude list itself intact).
+        async function loadProjectMeta({ force = false } = {}) {
+            try {
+                projectMeta = await fetchProjectMeta({
+                    force,
+                    // A scan was running: redraw when its results are in.
+                    onUpdate: (map) => { projectMeta = map; filterProjects(); },
+                });
+            } catch (error) {
+                console.warn('Could not load project details:', error.message);
+            }
         }
 
-        // copyToClipboard now lives in shared/shared.js
+        async function fetchClaudeProjects() {
+            const response = await fetch(`${API_BASE_URL}/claude/projects`);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success || !Array.isArray(data.projects)) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+            return data.projects;
+        }
 
+        // Re-read one project: its Claude setup (a cheap rescan of the Claude
+        // list) and its tags / git summary (a re-analysis of just that project).
+        async function refreshProject(path, button) {
+            const originalText = button ? button.textContent : '';
+            if (button) {
+                button.disabled = true;
+                button.textContent = '🔄 Refreshing...';
+            }
+            try {
+                const [claudeProjects, metaRes] = await Promise.all([
+                    fetchClaudeProjects(),
+                    fetch(`${API_BASE_URL}/projects?path=${encodeURIComponent(path)}`)
+                        .then(r => r.json()).catch(() => null),
+                ]);
+                const updated = claudeProjects.find(p => p.path === path);
+                if (metaRes && metaRes.success && Array.isArray(metaRes.projects) && metaRes.projects[0]) {
+                    projectMeta.set(path, metaRes.projects[0]);
+                }
+                const index = projectsData.findIndex(p => p.path === path);
+                if (!updated) {
+                    // CLAUDE.md and .claude are both gone: it is no longer a Claude project.
+                    if (index !== -1) projectsData.splice(index, 1);
+                    filterProjects();
+                    showNotification('ℹ️ This project no longer has a CLAUDE.md or .claude directory — removed from the list', 'info');
+                    return;
+                }
+                if (index !== -1) projectsData[index] = updated;
+                filterProjects();
+                showNotification(`✅ Refreshed ${updated.name}`, 'success');
+            } catch (error) {
+                console.error('Error refreshing project:', error);
+                showNotification(`❌ Could not refresh this project: ${error.message}`, 'error');
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = originalText;
+                }
+            }
+        }
+
+        // 🔄 Refresh (and Ctrl+R): rescan the Claude list now and ask the server
+        // to rescan the project details the cards borrow.
         async function refreshProjects() {
             const loadingDiv = document.getElementById('loading');
-            const projectsContainer = document.getElementById('projects');
-            
             loadingDiv.style.display = 'block';
-            projectsContainer.innerHTML = '';
-            
-            await loadProjectsFromAPI();
+            await loadProjectsFromAPI({ force: true });
             loadingDiv.style.display = 'none';
         }
-        
-        // Project data will be loaded from backend
-        let apiProjects = [];
-        let fallbackProjects = [...projectsData]; // Keep original as fallback
-        
-        // Load projects from backend API
-        async function loadProjectsFromAPI() {
+
+        // Load projects from backend API. /claude/projects is a live (and
+        // quick) scan every time; the list stays on screen while it runs.
+        async function loadProjectsFromAPI({ force = false, quiet = false } = {}) {
             try {
-                showNotification('🔍 Scanning filesystem...', 'info');
-                
-                const response = await fetch(`${API_BASE_URL}/claude/projects`);
-                
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                const [projects] = await Promise.all([
+                    fetchClaudeProjects(),
+                    loadProjectMeta({ force }),
+                ]);
+                backendLoaded = true;
+                projectsData = projects;
+                filterProjects();
+                hideInitialLoader();
+                if (!quiet) {
+                    showNotification(`✅ Found ${projects.length} Claude project${projects.length === 1 ? '' : 's'}`, 'success');
                 }
-                
-                const data = await response.json();
-                
-                if (data.success) {
-                    apiProjects = data.projects;
-                    projectsData = apiProjects;
-                    
-                    console.log(`Loaded ${apiProjects.length} projects from API`);
-                    console.log(`First project:`, apiProjects[0]);
-                    
-                    // Update display
-                    filterProjects();
-                    updateStats();
-                    
-                    // Hide initial loading animation
-                    hideInitialLoader();
-                    
-                    showNotification(`✅ Found ${apiProjects.length} projects!`, 'success');
-                } else {
-                    throw new Error(data.error || 'Unknown API error');
-                }
-                
             } catch (error) {
                 console.warn('Failed to load projects from API:', error.message);
-
-                // Only substitute sample data when nothing has loaded at all;
-                // and be honest that it is sample data, not a cache.
-                if (!projectsData || projectsData.length === 0) {
+                // Sample data only when nothing real has ever loaded - and say
+                // that it is sample data, not a cache.
+                if (!backendLoaded) {
                     projectsData = fallbackProjects;
-                    filterProjects();
-                    updateStats();
-                    showNotification(`⚠️ Backend unreachable — showing ${fallbackProjects.length} sample projects`, 'warning');
+                    showNotification(`⚠️ Backend unreachable (${error.message}) — showing sample projects`, 'warning');
                 } else {
-                    showNotification('⚠️ Refresh failed — backend unreachable; showing last loaded data', 'warning');
+                    showNotification(`⚠️ Refresh failed (${error.message}) — showing the last loaded data`, 'warning');
                 }
-
-                // Hide initial loading animation even on error
+                filterProjects();
                 hideInitialLoader();
             }
         }
@@ -953,24 +799,22 @@
         document.addEventListener('DOMContentLoaded', async () => {
             // Initialize theme first
             initializeTheme();
-            console.log('Page loaded, loading projects from API...');
-            
+
             // Backup timer to hide loader in case of issues
             setTimeout(() => {
                 hideInitialLoader();
             }, 10000); // Hide after 10 seconds max
 
-            // Load favorites from server (will merge with localStorage)
+            // Favorites first: they decide the sort order of the first render.
             await loadFavoritesFromServer();
-
-            // Load projects from API on page load
             await loadProjectsFromAPI();
-            // Initialize with all projects
-            currentFilter = 'all';
-            filterProjects();
         });
 
         // Directory management functions are provided by shared.js
+        function finishDirectoryChanges() {
+            toggleDirectoryManager();
+            return loadProjectsFromAPI();
+        }
 
         // Add keyboard shortcuts
         document.addEventListener('keydown', (e) => {
@@ -985,40 +829,30 @@
         });
 
         async function ignoreDirectory(projectPath) {
+            const projectName = projectPath.split(/[\\/]/).pop();
+            const confirmMessage = `Hide "${projectName}"?\n\nIt will be excluded from the list (reversible via the main page's "Show hidden" toggle):\n${projectPath}`;
+            if (!confirm(confirmMessage)) return;
+
             try {
-                const projectName = projectPath.split(/[\\/]/).pop();
-                const confirmMessage = `Hide "${projectName}"?\n\nIt will be excluded from the list (reversible via the main page's "Show hidden" toggle):\n${projectPath}`;
-
-                if (!confirm(confirmMessage)) {
-                    return;
-                }
-
                 // Hide just this project (adds its path to the exclude list)
-                const deleteResponse = await fetch(`${API_BASE_URL}/directories`, {
+                const response = await fetch(`${API_BASE_URL}/directories`, {
                     method: 'DELETE',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ directory: projectPath })
                 });
-
-                const deleteData = await deleteResponse.json();
-
-                if (deleteData.success) {
-                    showNotification(`🙈 Hidden: ${projectName} (restore via the main page's "Show hidden" toggle)`, 'success');
-                    // Refresh projects to update the list
-                    setTimeout(() => refreshProjects(), 1000);
-                } else {
-                    showNotification(`❌ ${deleteData.error}`, 'error');
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
                 }
-
+                showNotification(`🙈 Hidden: ${projectName} (restore via the main page's "Show hidden" toggle)`, 'success');
+                await loadProjectsFromAPI({ quiet: true });
             } catch (error) {
                 console.error('Error hiding project:', error);
-                showNotification('❌ Failed to hide project', 'error');
+                showNotification(`❌ Could not hide ${projectName}: ${error.message}`, 'error');
             }
         }
 
-        // Allow Enter key to add directory
+        // Allow Enter key to add a directory or a tag
         document.addEventListener('DOMContentLoaded', () => {
             const newDirectoryInput = document.getElementById('newDirectoryPath');
             if (newDirectoryInput) {
@@ -1028,18 +862,28 @@
                     }
                 });
             }
+            const newTagInput = document.getElementById('newTagInput');
+            if (newTagInput) {
+                newTagInput.addEventListener('keypress', (e) => {
+                    if (e.key === 'Enter') {
+                        addNewTag();
+                    }
+                });
+            }
         });
 
-        // Theme and navigation functions are provided by shared.js
-
-        // Tag management comes from shared.js (real, backed by the tags API);
-        // it lists the currently filtered Claude projects for assignment.
-        let activeTagFilter = null;
-        let favorites = JSON.parse(localStorage.getItem('claudeProjectFavorites') || '[]');
-
+        // Tag management comes from shared.js (backed by the tags API); it
+        // lists the Claude projects currently shown for assignment.
         function tagManagerItems() {
             return filteredProjects.map(p => ({ path: p.path, name: p.name }));
         }
-    </script>
+
+        // Saved tags are already in the server's cache: re-read it so the
+        // cards, the tag tiles and the search show them.
+        async function onTagsSaved() {
+            await loadProjectMeta();
+            filterProjects();
+        }
+</script>
 </body>
 </html>

@@ -296,7 +296,7 @@
             <label class="show-hidden-toggle" title="Show projects you've hidden with Remove">
                 <input type="checkbox" id="showHidden" onchange="filterProjects()"> Show hidden <span id="hiddenCount"></span>
             </label>
-            <input type="text" class="search-box" placeholder="🔍 Search projects by name, technology, category, tags, or path..." onkeyup="filterProjects()" id="searchInput">
+            <input type="text" class="search-box" placeholder="🔍 Search projects by name, technology, category, tags, or path..." oninput="filterProjects()" id="searchInput">
         </div>
 
         <!-- Directory Management Modal -->
@@ -474,7 +474,7 @@
                 const eUrl = escapeJsStr(project.gitHubUrl || '');
                 return `
                 <div class="project-card${project.hidden ? ' is-hidden' : ''}">
-                    <div class="favorite-star ${isFavorite(project.path) ? 'favorited' : ''}" onclick="toggleFavorite('${ePath}'); event.stopPropagation();" title="Add to favorites">
+                    <div class="favorite-star ${isFavorite(project.path) ? 'favorited' : ''}" onclick="toggleFavorite('${ePath}'); event.stopPropagation();" title="${isFavorite(project.path) ? 'Remove from favorites' : 'Add to favorites'}">
                         ${isFavorite(project.path) ? '★' : '☆'}
                     </div>
                     <div class="project-title">${escapeHtml(project.name)}${project.hidden ? '<span class="hidden-badge">Hidden</span>' : ''}</div>
@@ -488,7 +488,7 @@
                     <div class="project-info">
                         <div class="info-item">
                             <div class="info-label">Status</div>
-                            <div class="info-value" title="Project development status (Production, Development, or Research)">${escapeHtml(project.status)}</div>
+                            <div class="info-value" title="Production if Docker or prod config files were found, otherwise Development">${escapeHtml(project.status)}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Category</div>
@@ -513,14 +513,14 @@
                     </div>
 
                     <div class="project-actions">
-                        <button class="action-btn refresh-btn" onclick="refreshProject('${ePath}')" title="Refresh this project's data from filesystem">🔄 Refresh</button>
+                        <button class="action-btn refresh-btn" onclick="refreshProject('${ePath}', this)" title="Refresh this project's data from filesystem">🔄 Refresh</button>
                         <button class="action-btn open-folder" onclick="openFolder('${ePath}')" title="Open project directory in file explorer">📁 Open</button>
                         ${project.hasReadme ? `<button class="action-btn view-readme" onclick="viewReadme('${ePath}')" title="View project README file">📄 README</button>` : ''}
-                        ${project.hasClaude === true ? `<button class="action-btn claude-btn" onclick="launchClaude('${ePath}')" title="Launch Claude in this project directory with virtual environment">🤖 Claude</button>` : ''}
+                        ${project.hasClaude === true ? `<button class="action-btn claude-btn" onclick="launchClaude('${ePath}')" title="Launch Claude in this project directory">🤖 Claude</button>` : ''}
                         ${project.hasClaude === true ? `<button class="action-btn yolo-btn" onclick="launchClaudeYOLO('${ePath}')" title="Launch Claude with --dangerously-skip-permissions flag">💀 YOLO</button>` : ''}
                         ${project.isGitHub ? `<button class="action-btn github-btn" onclick="openGitHub('${eUrl}')" title="Open GitHub repository in browser">🔗 GitHub</button>` : ''}
                         ${project.hasVenv === true ? `<button class="action-btn venv-btn" onclick="activateVenv('${ePath}')" title="Copy virtual environment activation command to clipboard">🐍 Venv</button>` : ''}
-                        <button class="action-btn copy-path" onclick="copyPath('${ePath}')" title="Copy full project path to clipboard">📋 Copy</button>
+                        <button class="action-btn copy-path" onclick="copyPath('${ePath}', this)" title="Copy full project path to clipboard">📋 Copy</button>
                         ${project.hidden
                             ? `<button class="action-btn" onclick="unhideDirectory('${ePath}')" title="Unhide this project (removes it from the exclude list)">↩️ Unhide</button>`
                             : `<button class="action-btn ignore-btn" onclick="ignoreDirectory('${ePath}')" title="Hide this project — reversible via the Show hidden toggle">🚫 Remove</button>`}
@@ -530,17 +530,16 @@
         }
 
         function filterProjects() {
-            const searchTerm = document.getElementById('searchInput').value.toLowerCase();
+            const searchValue = document.getElementById('searchInput').value;
+            const searchTerm = searchValue.trim().toLowerCase();
             const showHidden = document.getElementById('showHidden')?.checked;
-
-            console.log(`Filtering projects: ${projectsData.length} total`);
+            // Typing over a tag filter ends it, so its tile stops looking selected.
+            if (activeTagFilter !== null && searchValue !== activeTagFilter) activeTagFilter = null;
 
             filteredProjects = projectsData.filter(project => {
                 const matchesSearch = searchTerm === '' ||
-                    project.name.toLowerCase().includes(searchTerm) ||
-                    project.description.toLowerCase().includes(searchTerm) ||
-                    project.technologies.toLowerCase().includes(searchTerm) ||
-                    project.category.toLowerCase().includes(searchTerm) ||
+                    [project.name, project.description, project.technologies, project.category, project.path]
+                        .some(field => typeof field === 'string' && field.toLowerCase().includes(searchTerm)) ||
                     (project.tags && project.tags.some(tag => tag.toLowerCase().includes(searchTerm)));
 
                 return matchesSearch && (showHidden || !project.hidden);
@@ -556,39 +555,27 @@
                 return a.name.localeCompare(b.name);
             });
 
-            console.log(`After filtering: ${filteredProjects.length} projects match`);
-
             renderProjects();
             updateStats();
         }
 
 
         let activeTagFilter = null;
-        let favorites = JSON.parse(localStorage.getItem('projectFavorites') || '[]');
 
-        // Load favorites from server (merges with localStorage as fallback)
-        async function loadFavoritesFromServer() {
-            try {
-                const response = await fetch(`${API_BASE_URL}/favorites`);
-                if (response.ok) {
-                    const data = await response.json();
-                    if (data.success && data.favorites) {
-                        // Merge server favorites with local (server takes priority)
-                        favorites = data.favorites;
-                        localStorage.setItem('projectFavorites', JSON.stringify(favorites));
-                    }
-                }
-            } catch (error) {
-                console.log('Using localStorage favorites (server unavailable)');
-            }
+        // Favorites (state, loading, toggling) live in shared/shared.js.
+        // Favorites sort to the top, so a change re-sorts the list.
+        function onFavoritesChanged() {
+            filterProjects();
         }
 
         function updateStats() {
             const statsContainer = document.getElementById('stats');
-            
-            // Count all tags from all projects (not just filtered)
+            const showHidden = document.getElementById('showHidden')?.checked;
+
+            // Count tags over every project that can be shown (not just the
+            // current search), so a tile says what clicking it would find.
             const tagCounts = {};
-            projectsData.forEach(project => {
+            projectsData.filter(project => showHidden || !project.hidden).forEach(project => {
                 if (project.tags && project.tags.length > 0) {
                     project.tags.forEach(tag => {
                         tagCounts[tag] = (tagCounts[tag] || 0) + 1;
@@ -644,128 +631,13 @@
             updateStats(); // Refresh to update active states
         }
 
-        function isFavorite(projectPath) {
-            return favorites.includes(projectPath);
-        }
-
-        async function toggleFavorite(projectPath) {
-            const index = favorites.indexOf(projectPath);
-            const adding = index === -1;
-            
-            // Update local state immediately for responsive UI
-            if (adding) {
-                favorites.push(projectPath);
-            } else {
-                favorites.splice(index, 1);
-            }
-            localStorage.setItem('projectFavorites', JSON.stringify(favorites));
-            renderProjects(); // Re-render to update star and sorting
-            
-            // Sync with server in background
-            try {
-                const response = await fetch(`${API_BASE_URL}/favorites`, {
-                    method: adding ? 'POST' : 'DELETE',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ projectPath })
-                });
-                if (!response.ok) {
-                    console.warn('Failed to sync favorite with server');
-                }
-            } catch (error) {
-                console.log('Server sync failed, favorites saved locally');
-            }
-        }
-
         function viewReadme(path) {
             // Copy README path to clipboard since browsers can't open local files
-            const readmePath = `${path}/README.md`;
-            copyToClipboard(readmePath, 'README path copied to clipboard! Open in your editor.');
+            copyToClipboard(joinProjectPath(path, 'README.md'), 'README path copied to clipboard! Open in your editor.');
         }
 
-        function getCICDStatus(project) {
-            // Check if project has GitHub Actions CI/CD info
-            if (!project.githubActions) {
-                return { text: '➖ N/A', tooltip: 'No CI/CD pipeline detected or not a GitHub repository' };
-            }
-            
-            const actions = project.githubActions;
-            
-            // Check for in-progress runs
-            if (actions.status === 'pending' || actions.status === 'in_progress' || actions.status === 'queued') {
-                return { text: '🔄 Running', tooltip: `CI/CD pipeline "${actions.workflowName}" is currently running` };
-            }
-            
-            // Check status of last run
-            if (actions.status === 'success') {
-                return { 
-                    text: '✅ Passing', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline completed successfully (${actions.lastRun})` 
-                };
-            } else if (actions.status === 'failure') {
-                return { 
-                    text: '❌ Failing', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline failed (${actions.lastRun})` 
-                };
-            } else if (actions.status === 'cancelled') {
-                return { 
-                    text: '⚠️ Cancelled', 
-                    tooltip: `Latest "${actions.workflowName}" pipeline was cancelled (${actions.lastRun})` 
-                };
-            }
-            
-            return { 
-                text: '❓ Unknown', 
-                tooltip: `CI/CD pipeline status unknown for "${actions.workflowName || 'Unknown workflow'}"` 
-            };
-        }
-        
-        function getSyncStatus(project) {
-            // Check if project has local vs remote sync info
-            if (!project.localVsRemote) {
-                return { text: '➖ Local', tooltip: 'Local repository only (no remote configured)' };
-            }
-            
-            const sync = project.localVsRemote;
-            
-            // Handle "No upstream" case (local branch not tracking remote)
-            if (sync.description === 'No upstream') {
-                return { text: '🔗 No upstream', tooltip: 'Local branch is not tracking any remote branch' };
-            }
-            
-            // Build status parts for display
-            const parts = [];
-            const tooltipParts = [];
-            
-            if (sync.aheadCount > 0) {
-                parts.push(`↑${sync.aheadCount}`);
-                tooltipParts.push(`${sync.aheadCount} unpushed commits`);
-            }
-            if (sync.behindCount > 0) {
-                parts.push(`↓${sync.behindCount}`);
-                tooltipParts.push(`${sync.behindCount} commits behind remote`);
-            }
-            if (sync.hasUncommittedChanges) {
-                parts.push('📝');
-                tooltipParts.push('uncommitted local changes');
-            }
-            
-            // If there are any issues, show them
-            if (parts.length > 0) {
-                return {
-                    text: `⚠️ ${parts.join(' ')}`, 
-                    tooltip: `Repository issues: ${tooltipParts.join(', ')} (${sync.description})`
-                };
-            }
-            
-            // If no issues detected, check computed sync status
-            if (sync.isSynced) {
-                return { text: '✅ Synced', tooltip: 'Local repository is fully synchronized with remote' };
-            }
-            
-            // Fallback to unknown if we can't determine status
-            return { text: '❓ Unknown', tooltip: `Unable to determine sync status: ${sync.description || 'Unknown'}` };
-        }
-        
+        // getCICDStatus / getSyncStatus / copyPath live in shared/shared.js.
+
         function openGitHub(gitHubUrl) {
             if (gitHubUrl) {
                 window.open(gitHubUrl, '_blank');
@@ -773,22 +645,6 @@
             } else {
                 showNotification('❌ No GitHub URL available', 'error');
             }
-        }
-
-        function copyPath(path) {
-            navigator.clipboard.writeText(path).then(() => {
-                const button = event.target;
-                const originalText = button.textContent;
-                button.textContent = '✅ Copied!';
-                button.style.background = '#4CAF50';
-
-                setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = '#9C27B0';
-                }, 2000);
-            }).catch(() => {
-                alert('Path copied to clipboard: ' + path);
-            });
         }
 
         function launchClaude(path) {
@@ -801,51 +657,34 @@
                 claudeFallbackCommand(path, true));
         }
 
-        function refreshProject(path) {
-            const button = event.target;
-            const originalText = button.textContent;
-            const originalWidth = button.offsetWidth;
-            
-            // Set fixed width to prevent layout jumping
-            button.style.width = originalWidth + 'px';
-            button.textContent = '🔄 Refreshing...';
-            button.style.background = '#2196F3';
-            button.disabled = true;
-
-            // Call API to refresh just this project
-            fetch(`${API_BASE_URL}/projects?path=${encodeURIComponent(path)}`)
-                .then(response => response.json())
-                .then(data => {
-                    if (!data.success || !Array.isArray(data.projects) || data.projects.length === 0) {
-                        throw new Error(data.error || 'No project data returned');
-                    }
-                    // Update just this project in the global array
-                    const projectIndex = projectsData.findIndex(p => p.path === path);
-                    if (projectIndex !== -1) {
-                        projectsData[projectIndex] = data.projects[0];
-                        filterProjects(); // Re-render to show updated data
-                    }
-                    
-                    setTimeout(() => {
-                        button.textContent = '✅ Updated!';
-                        setTimeout(() => {
-                            button.textContent = originalText;
-                            button.style.background = '#17a2b8';
-                            button.style.width = ''; // Remove fixed width
-                            button.disabled = false;
-                        }, 1500);
-                    }, 500);
-                })
-                .catch(error => {
-                    console.error('Error refreshing project:', error);
-                    button.textContent = '❌ Error';
-                    setTimeout(() => {
-                        button.textContent = originalText;
-                        button.style.background = '#17a2b8';
-                        button.style.width = ''; // Remove fixed width
-                        button.disabled = false;
-                    }, 2000);
-                });
+        // Re-analyze one project. The grid is redrawn with the result, which
+        // replaces this button, so success is reported as a notification.
+        async function refreshProject(path, button) {
+            const originalText = button ? button.textContent : '';
+            if (button) {
+                button.disabled = true;
+                button.textContent = '🔄 Refreshing...';
+            }
+            try {
+                const response = await fetch(`${API_BASE_URL}/projects?path=${encodeURIComponent(path)}`);
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success || !Array.isArray(data.projects) || data.projects.length === 0) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                const projectIndex = projectsData.findIndex(p => p.path === path);
+                if (projectIndex !== -1) {
+                    projectsData[projectIndex] = data.projects[0];
+                }
+                filterProjects();
+                showNotification(`✅ Refreshed ${data.projects[0].name}`, 'success');
+            } catch (error) {
+                console.error('Error refreshing project:', error);
+                showNotification(`❌ Could not refresh this project: ${error.message}`, 'error');
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = originalText;
+                }
+            }
         }
 
         function activateVenv(path) {
@@ -856,25 +695,24 @@
                 venvFallbackCommand(path, project && project.venvDir));
         }
 
+        // 🔄 Refresh (and Ctrl+R): ask the server to rescan everything now.
+        // The current list stays on screen and is replaced when the scan lands.
         async function refreshProjects() {
-            const loadingDiv = document.getElementById('loading');
-            const projectsContainer = document.getElementById('projects');
-
-            loadingDiv.style.display = 'block';
-            projectsContainer.innerHTML = '';
-
-            projectsPollAttempts = 0;
-            await loadProjectsFromAPI();
-            loadingDiv.style.display = 'none';
+            showNotification('🔄 Rescanning all projects…', 'info');
+            await loadProjectsFromAPI({ force: true });
         }
 
+        // Re-read the list without forcing a rescan - after hiding a project,
+        // saving tags, or changing directories, where the server already knows.
+        function reloadProjects() {
+            return loadProjectsFromAPI({ quiet: true });
+        }
 
-        // Project data will be loaded from backend
-        let apiProjects = [];
-        let fallbackProjects = [...projectsData]; // Keep original as fallback
+        // Sample data is shown only until the backend has answered once.
+        const fallbackProjects = [...projectsData];
+        let backendLoaded = false;
 
-        // Load projects from backend API
-        function renderDiscoveryInfo(discovery) {
+        function renderDiscoveryInfo(discovery, scanTime) {
             const el = document.getElementById('discoveryInfo');
             if (!el) return;
             el.textContent = '';
@@ -895,65 +733,97 @@
             if (skipped.length > 0) {
                 el.appendChild(document.createTextNode(' · '));
                 const span = document.createElement('span');
-                span.textContent = `⚠️ ${skipped.length} configured path${skipped.length === 1 ? '' : 's'} unavailable`;
+                span.textContent = `⚠️ ${skipped.length} scan problem${skipped.length === 1 ? '' : 's'}`;
                 span.title = skipped.map(s => `${s.path} (${s.reason})`).join('\n');
                 span.style.cursor = 'help';
                 span.style.textDecoration = 'underline dotted';
                 el.appendChild(span);
             }
+            const ago = timeAgo(scanTime);
+            if (ago) {
+                const when = document.createElement('span');
+                when.textContent = ` · scanned ${ago}`;
+                when.title = new Date(scanTime).toLocaleString();
+                el.appendChild(when);
+            }
             el.style.display = 'block';
         }
 
-        let projectsPollAttempts = 0;
-        async function loadProjectsFromAPI() {
+        // The line above the grid that says a scan is running.
+        function setScanStatus(text) {
+            const el = document.getElementById('loading');
+            el.textContent = text;
+            el.style.display = text ? 'block' : 'none';
+        }
+
+        let scanWaitStarted = 0;
+
+        // Only ever block on the fast cached endpoint: the full /projects scan
+        // can take minutes over many projects and 504s behind a reverse proxy.
+        // The cached endpoint answers at once with the last scan and says
+        // whether a new one is running; if so, wait for it and load again.
+        async function loadProjectsFromAPI({ force = false, quiet = false, afterScan = false, gaveUp = false } = {}) {
+            cancelProjectScanWait();
             try {
-                // Only ever block on the fast cached endpoint. The full /projects
-                // scan can take minutes over many projects and 504s behind a
-                // reverse proxy — the cached endpoint returns instantly and
-                // refreshes itself in the background, so we poll it instead.
-                const res = await fetch(`${API_BASE_URL}/projects/cached`);
+                const res = await fetch(`${API_BASE_URL}/projects/cached${force ? '?refresh=true' : ''}`);
                 if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
                 const data = await res.json();
-                renderDiscoveryInfo(data.discovery);
-
-                if (data.success && Array.isArray(data.projects)) {
-                    // The backend answered: show what it found, even if that
-                    // is nothing. Sample data is only for an unreachable backend.
-                    projectsData = data.projects;
+                if (!data.success || !Array.isArray(data.projects)) {
+                    throw new Error(data.error || 'Unexpected response from the backend');
                 }
+
+                // The backend answered: show what it found, even if that is
+                // nothing. Sample data is only for an unreachable backend.
+                backendLoaded = true;
+                projectsData = data.projects;
+                renderDiscoveryInfo(data.discovery, data.scanTime);
                 filterProjects();
-                updateStats();
                 hideInitialLoader(); // ALWAYS — never leave the overlay stuck
 
-                const shown = Array.isArray(data.projects) ? data.projects.length : 0;
+                const shown = data.projects.length;
                 const found = data.discovery ? data.discovery.projectsFound : shown;
-                const caughtUp = shown === found;
+                const visible = data.projects.filter(p => !p.hidden).length;
 
-                if (!caughtUp && projectsPollAttempts < 30) {
-                    // Cache still catching up to discovery — it refreshes in the
-                    // background; poll until it lands.
-                    projectsPollAttempts++;
-                    showNotification(`🔄 Updating projects in the background (${shown} of ${found} ready)…`, 'info');
-                    setTimeout(loadProjectsFromAPI, 8000);
+                if (data.scanning && !gaveUp) {
+                    if (!afterScan) scanWaitStarted = Date.now();
+                    setScanStatus(shown < found
+                        ? `🔄 Scanning — ${shown} of ${found} projects ready so far…`
+                        : `🔄 Rescanning ${found} project${found === 1 ? '' : 's'} — showing the previous scan until it finishes…`);
+                    // waitForProjectScan (shared.js) polls the cheap status endpoint.
+                    waitForProjectScan(
+                        (stillScanning) => loadProjectsFromAPI({ afterScan: true, gaveUp: stillScanning }),
+                        scanWaitStarted
+                    );
+                    return;
+                }
+
+                if (data.scanning) {
+                    setScanStatus('⚠️ The scan is still running after 20 minutes — click Refresh to check on it.');
                 } else {
-                    projectsPollAttempts = 0;
+                    setScanStatus('');
+                }
+                if (afterScan && !gaveUp) {
+                    showNotification(`✅ Scan finished — ${visible} project${visible === 1 ? '' : 's'}`, 'success');
+                } else if (!quiet) {
                     if (shown === 0) {
-                        showNotification('No projects found yet — add a root or a pinned project via Manage Directories', 'info');
+                        showNotification('No projects found yet — add a root or a pinned project via Directories', 'info');
                     } else {
-                        showNotification(`✅ ${shown} projects`, 'success');
+                        showNotification(`✅ ${visible} project${visible === 1 ? '' : 's'}`, 'success');
                     }
                 }
             } catch (error) {
                 console.warn('Failed to load projects:', error.message);
                 hideInitialLoader();
+                setScanStatus('');
                 // Only a genuine backend/network failure falls back — not a
                 // slow scan (that path caused bogus "offline" + fake data).
-                if (!Array.isArray(projectsData) || projectsData.length === 0) {
+                if (!backendLoaded) {
                     projectsData = fallbackProjects;
+                    showNotification(`⚠️ Backend unreachable (${error.message}) — showing sample projects`, 'error');
+                } else {
+                    showNotification(`⚠️ Backend unreachable (${error.message}) — showing the last loaded data`, 'error');
                 }
                 filterProjects();
-                updateStats();
-                showNotification(`⚠️ Backend unreachable — ${error.message}`, 'error');
             }
         }
 
@@ -961,27 +831,22 @@
         document.addEventListener('DOMContentLoaded', async () => {
             // Initialize theme first
             initializeTheme();
-            console.log('Page loaded, loading projects from API...');
 
             // Backup timer to hide loader in case of issues
             setTimeout(() => {
                 hideInitialLoader();
             }, 10000); // Hide after 10 seconds max
 
-            // Load favorites from server (will merge with localStorage)
+            // Favorites first: they decide the sort order of the first render.
             await loadFavoritesFromServer();
-
-            // Load projects from API on page load
             await loadProjectsFromAPI();
         });
 
-        
-
         async function finishDirectoryChanges() {
             toggleDirectoryManager();
-            showNotification('Refreshing projects with updated directories...', 'info');
-            await refreshProjects();
-            showNotification('Projects refreshed successfully!', 'success');
+            // A changed project set makes the server rescan in the background;
+            // the load below waits for it and says when it is done.
+            await loadProjectsFromAPI();
         }
 
         // Add keyboard shortcuts
@@ -995,60 +860,39 @@
             }
         });
 
-        async function ignoreDirectory(projectPath) {
+        // Hiding and unhiding change one flag on the server; the list is
+        // re-read (not rescanned) so every other card stays where it is.
+        async function setProjectHidden(projectPath, hide) {
+            const projectName = projectPath.split(/[\\/]/).pop();
             try {
-                const projectName = projectPath.split(/[\\/]/).pop();
-                const confirmMessage = `Hide "${projectName}"?\n\nIt will be excluded from the list (reversible via the "Show hidden" toggle):\n${projectPath}`;
-
-                if (!confirm(confirmMessage)) {
-                    return;
-                }
-
-                // Remove the project directory from scan list
-                const deleteResponse = await fetch(`${API_BASE_URL}/directories`, {
-                    method: 'DELETE',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({ directory: projectPath })
-                });
-
-                const deleteData = await deleteResponse.json();
-
-                if (deleteData.success) {
-                    showNotification(`🙈 Hidden: ${projectName} (use "Show hidden" to restore)`, 'success');
-                    // Refresh projects to update the list
-                    setTimeout(() => refreshProjects(), 1000);
-                } else {
-                    showNotification(`❌ ${deleteData.error}`, 'error');
-                }
-
-            } catch (error) {
-                console.error('Error ignoring directory:', error);
-                showNotification('❌ Failed to ignore directory', 'error');
-            }
-        }
-
-        async function unhideDirectory(projectPath) {
-            try {
-                const projectName = projectPath.split(/[\\/]/).pop();
-                const res = await fetch(`${API_BASE_URL}/directories/restore`, {
-                    method: 'POST',
+                const response = await fetch(`${API_BASE_URL}/directories${hide ? '' : '/restore'}`, {
+                    method: hide ? 'DELETE' : 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ directory: projectPath })
                 });
-                if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                const data = await res.json();
-                if (data.success) {
-                    showNotification(`↩️ Restored project: ${projectName}`, 'success');
-                    setTimeout(() => refreshProjects(), 1000);
-                } else {
-                    showNotification(`❌ ${data.error}`, 'error');
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
                 }
+                showNotification(hide
+                    ? `🙈 Hidden: ${projectName} (use "Show hidden" to restore)`
+                    : `↩️ Restored project: ${projectName}`, 'success');
+                await reloadProjects();
             } catch (error) {
-                console.error('Error restoring directory:', error);
-                showNotification('❌ Failed to restore directory', 'error');
+                console.error('Error changing project visibility:', error);
+                showNotification(`❌ Could not ${hide ? 'hide' : 'restore'} ${projectName}: ${error.message}`, 'error');
             }
+        }
+
+        function ignoreDirectory(projectPath) {
+            const projectName = projectPath.split(/[\\/]/).pop();
+            const confirmMessage = `Hide "${projectName}"?\n\nIt will be excluded from the list (reversible via the "Show hidden" toggle):\n${projectPath}`;
+            if (!confirm(confirmMessage)) return;
+            return setProjectHidden(projectPath, true);
+        }
+
+        function unhideDirectory(projectPath) {
+            return setProjectHidden(projectPath, false);
         }
 
         // Allow Enter key to add directory
@@ -1073,287 +917,16 @@
             }
         });
 
-        // Tag Management System
-        let allTags = new Set();
-        let selectedProjects = new Set();
-        let tagChanges = {};
-
-        function toggleTagManager() {
-            const modal = document.getElementById('tagModal');
-            const isHidden = modal.classList.contains('modal-hidden');
-            
-            if (isHidden) {
-                loadTagManager();
-                modal.classList.remove('modal-hidden');
-            } else {
-                modal.classList.add('modal-hidden');
-            }
+        // Tag management comes from shared/shared.js (backed by the tags API);
+        // it lists the projects currently shown for assignment.
+        function tagManagerItems() {
+            return filteredProjects.map(p => ({ path: p.path, name: p.name }));
         }
 
-        function loadTagManager() {
-            // Collect all unique tags from projects
-            allTags.clear();
-            filteredProjects.forEach(project => {
-                if (project.tags && Array.isArray(project.tags)) {
-                    project.tags.forEach(tag => allTags.add(tag));
-                }
-            });
-
-            renderCurrentTags();
-            renderProjectTagAssignment();
-        }
-
-        function renderCurrentTags() {
-            const container = document.getElementById('currentTags');
-            container.innerHTML = '';
-
-            Array.from(allTags).sort().forEach(tag => {
-                const tagElement = document.createElement('div');
-                tagElement.className = 'tag-item';
-                tagElement.innerHTML = `
-                    <span>${escapeHtml(tag)}</span>
-                    <button type="button" class="tag-remove" onclick="removeTag('${escapeJsStr(tag)}')" title="Remove tag">&times;</button>
-                `;
-                container.appendChild(tagElement);
-            });
-        }
-
-        function renderProjectTagAssignment() {
-            const container = document.getElementById('projectTagAssignment');
-            container.innerHTML = '';
-
-            filteredProjects.forEach(project => {
-                const projectElement = document.createElement('div');
-                projectElement.style.cssText = `
-                    margin-bottom: 15px;
-                    padding: 15px;
-                    border: 1px solid var(--border-color);
-                    border-radius: 8px;
-                    background: var(--card-bg);
-                    position: relative;
-                `;
-
-                const projectTags = project.tags || [];
-                const hasChanges = tagChanges[project.path];
-                const eProjectPath = escapeJsStr(project.path);
-                const tagElements = Array.from(allTags).sort().map(tag => {
-                    const isAssigned = projectTags.includes(tag);
-                    return `<span 
-                        class="predefined-tag ${isAssigned ? 'selected' : ''}" 
-                        onclick="toggleProjectTag('${eProjectPath}', '${escapeJsStr(tag)}')"
-                        style="margin: 2px; ${isAssigned ? 'background: var(--button-primary); color: white;' : ''}"
-                    >${escapeHtml(tag)}</span>`;
-                }).join('');
-
-                projectElement.innerHTML = `
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                        <div style="font-weight: 600; color: var(--text-primary);">
-                            ${escapeHtml(project.name)}
-                        </div>
-                        <button 
-                            type="button" 
-                            onclick="saveIndividualProject('${eProjectPath}')" 
-                            class="tag-add-btn"
-                            style="padding: 6px 12px; font-size: 12px; ${hasChanges ? '' : 'opacity: 0.5; cursor: not-allowed;'}"
-                            ${hasChanges ? '' : 'disabled'}
-                            title="${hasChanges ? 'Save changes for this project' : 'No changes to save'}"
-                        >
-                            💾 Save
-                        </button>
-                    </div>
-                    <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 10px;">
-                        ${escapeHtml(project.path)}
-                        ${hasChanges ? '<span style="color: var(--button-warning); font-weight: 500;"> • Unsaved changes</span>' : ''}
-                    </div>
-                    <div style="line-height: 1.6;">
-                        ${tagElements}
-                    </div>
-                `;
-                container.appendChild(projectElement);
-            });
-
-            // Update changes summary
-            updateChangesSummary();
-        }
-
-        function updateChangesSummary() {
-            const changesCount = Object.keys(tagChanges).length;
-            const summaryElement = document.getElementById('changesSummary');
-            
-            if (changesCount === 0) {
-                summaryElement.textContent = 'No unsaved changes';
-                summaryElement.style.color = 'var(--text-secondary)';
-            } else {
-                summaryElement.textContent = `${changesCount} project${changesCount === 1 ? '' : 's'} with unsaved changes`;
-                summaryElement.style.color = 'var(--button-warning)';
-            }
-        }
-
-        function addNewTag() {
-            const input = document.getElementById('newTagInput');
-            const tagName = input.value.trim().toLowerCase();
-            
-            if (!tagName) {
-                showNotification('Please enter a tag name', 'error');
-                return;
-            }
-
-            if (tagName.length > 20) {
-                showNotification('Tag name too long (max 20 characters)', 'error');
-                return;
-            }
-
-            if (allTags.has(tagName)) {
-                showNotification('Tag already exists', 'error');
-                return;
-            }
-
-            allTags.add(tagName);
-            input.value = '';
-            renderCurrentTags();
-            renderProjectTagAssignment();
-            showNotification(`Added tag: ${tagName}`, 'success');
-        }
-
-        function addPredefinedTag(tagName) {
-            if (allTags.has(tagName)) {
-                showNotification('Tag already exists', 'error');
-                return;
-            }
-
-            allTags.add(tagName);
-            renderCurrentTags();
-            renderProjectTagAssignment();
-            showNotification(`Added tag: ${tagName}`, 'success');
-        }
-
-        function removeTag(tagName) {
-            if (!confirm(`Remove tag "${tagName}" from all projects?`)) {
-                return;
-            }
-
-            allTags.delete(tagName);
-            
-            // Remove from all projects
-            filteredProjects.forEach(project => {
-                if (project.tags && project.tags.includes(tagName)) {
-                    project.tags = project.tags.filter(tag => tag !== tagName);
-                    if (!tagChanges[project.path]) {
-                        tagChanges[project.path] = { ...project };
-                    }
-                    tagChanges[project.path].tags = project.tags;
-                }
-            });
-
-            renderCurrentTags();
-            renderProjectTagAssignment();
-            showNotification(`Removed tag: ${tagName}`, 'success');
-        }
-
-        function toggleProjectTag(projectPath, tagName) {
-            const project = filteredProjects.find(p => p.path === projectPath);
-            if (!project) return;
-
-            if (!project.tags) project.tags = [];
-            
-            const hasTag = project.tags.includes(tagName);
-            if (hasTag) {
-                project.tags = project.tags.filter(tag => tag !== tagName);
-            } else {
-                project.tags.push(tagName);
-            }
-
-            // Track changes
-            if (!tagChanges[projectPath]) {
-                tagChanges[projectPath] = { ...project };
-            }
-            tagChanges[projectPath].tags = [...project.tags];
-
-            renderProjectTagAssignment();
-        }
-
-        async function saveIndividualProject(projectPath) {
-            const projectData = tagChanges[projectPath];
-            if (!projectData) {
-                showNotification('No changes to save for this project', 'info');
-                return;
-            }
-
-            try {
-                const encodedPath = encodeURIComponent(projectPath);
-                const response = await fetch(`${API_BASE_URL}/projects/${encodedPath}/tags`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                        tags: projectData.tags || []
-                    })
-                });
-                
-                if (!response.ok) {
-                    throw new Error(`Failed to save tags for ${projectPath}`);
-                }
-                
-                // Remove from pending changes
-                delete tagChanges[projectPath];
-                
-                // Update the project display
-                renderProjectTagAssignment();
-                
-                showNotification(`✅ Saved tags for ${projectData.name}`, 'success');
-                
-            } catch (error) {
-                console.error('Error saving project tags:', error);
-                showNotification(`❌ Failed to save tags for ${projectData.name}`, 'error');
-            }
-        }
-
-        async function saveTagChanges() {
-            if (Object.keys(tagChanges).length === 0) {
-                showNotification('No changes to save', 'info');
-                return;
-            }
-
-            try {
-                // Save tag changes to backend
-                const savePromises = Object.entries(tagChanges).map(async ([projectPath, projectData]) => {
-                    const encodedPath = encodeURIComponent(projectPath);
-                    const response = await fetch(`${API_BASE_URL}/projects/${encodedPath}/tags`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            tags: projectData.tags || []
-                        })
-                    });
-                    
-                    if (!response.ok) {
-                        throw new Error(`Failed to save tags for ${projectPath}`);
-                    }
-                    
-                    return response.json();
-                });
-
-                await Promise.all(savePromises);
-                
-                showNotification(`Saved tag changes for ${Object.keys(tagChanges).length} project(s)`, 'success');
-                tagChanges = {};
-                
-                // Update the changes summary
-                updateChangesSummary();
-                
-                toggleTagManager();
-                
-                // Refresh the display
-                renderProjects();
-                updateStats();
-                
-            } catch (error) {
-                console.error('Error saving tag changes:', error);
-                showNotification('Failed to save tag changes', 'error');
-            }
+        // Saved tags are already in the server's cache: re-read it so the
+        // cards, the tag tiles and the search all show them.
+        function onTagsSaved() {
+            reloadProjects();
         }
     </script>
 </body>

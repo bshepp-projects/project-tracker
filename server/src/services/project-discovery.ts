@@ -62,6 +62,7 @@ export class ProjectDiscovery {
     const hidden = new Set<string>();
     let rootsScanned = 0;
     let visits = 0;
+    let capped = false;
 
     const errCode = (e: unknown): string =>
       (e as NodeJS.ErrnoException)?.code || 'ENOENT';
@@ -81,7 +82,10 @@ export class ProjectDiscovery {
     }
 
     const walk = async (dir: string, depth: number): Promise<void> => {
-      if (visits >= this.maxVisits) return;
+      if (visits >= this.maxVisits) {
+        capped = true;
+        return;
+      }
 
       const rp = path.resolve(dir);
       if (excludePaths.has(rp)) {
@@ -139,6 +143,15 @@ export class ProjectDiscovery {
       }
       rootsScanned++;
       await walk(rootDir, 0);
+      if (capped) {
+        // Projects past this point are missing from the list - say so
+        // rather than quietly showing a partial scan as if it were complete.
+        skipped.push({
+          path: rootDir,
+          reason: `scan stopped after ${this.maxVisits} folders - projects may be missing; narrow the roots or add names to "exclude"`,
+        });
+        break;
+      }
     }
 
     return {

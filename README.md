@@ -13,7 +13,7 @@ A local tool to find and organize projects across multiple directories.
 
 ## Requirements
 
-- Node.js 18+ (the compiled server itself runs on 16, but the dev/test tooling — tsx, jest — needs 18)
+- Node.js 20+ (the compiled server itself runs on older versions, but the dev/test tooling — tsx, jest and their patched dependencies — needs 20)
 - A browser
 
 ## Setup
@@ -129,7 +129,8 @@ project-tracker/
 ## API Endpoints
 
 - `GET /api/projects` - Scan and return projects
-- `GET /api/projects/cached` - Return cached projects (faster)
+- `GET /api/projects/cached` - Return cached projects at once; rescans in the background when stale (`?refresh=true` forces it)
+- `GET /api/projects/scan-status` - Whether a background scan is running, and when the last one finished
 - `GET /api/config` - Full scan config (pins, roots, exclude, maxDepth)
 - `POST /api/directories` - Add a directory pin
 - `DELETE /api/directories` - Hide a project (adds its path to the exclude list)

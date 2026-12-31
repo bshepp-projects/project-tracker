@@ -1,12 +1,23 @@
 import { Router } from 'express';
 import type { UserData } from '../services/user-data';
+import type { CacheManager } from '../services/cache-manager';
 import { isPathWithinScanDirs } from '../utils';
 
 export function createFavoritesRouter(
   userData: UserData,
-  validationPaths: () => string[]
+  validationPaths: () => string[],
+  cacheManager?: CacheManager
 ): Router {
   const router = Router();
+
+  // /projects/cached reports isFavorite per project; keep it in step with
+  // user data instead of leaving it stale until the next rescan.
+  const syncCache = async (projectPath: string): Promise<void> => {
+    const isFavorite = userData.isFavorite(projectPath);
+    await cacheManager?.patchProjects((p) =>
+      p.path === projectPath && p.isFavorite !== isFavorite ? { isFavorite } : null
+    );
+  };
 
   router.get('/favorites', (_req, res) => {
     res.json({ success: true, favorites: userData.favorites });
@@ -29,6 +40,7 @@ export function createFavoritesRouter(
       if (await userData.update(() => userData.addFavorite(projectPath))) {
         console.log(`⭐ Added favorite: ${projectPath}`);
       }
+      await syncCache(projectPath);
 
       res.json({ success: true, message: 'Favorite added', favorites: userData.favorites });
     } catch (error) {
@@ -61,6 +73,7 @@ export function createFavoritesRouter(
       if (await userData.update(() => userData.removeFavorite(projectPath))) {
         console.log(`⭐ Removed favorite: ${projectPath}`);
       }
+      await syncCache(projectPath);
 
       res.json({ success: true, message: 'Favorite removed', favorites: userData.favorites });
     } catch (error) {

@@ -134,6 +134,107 @@ async function main() {
           fail(file, `handlers received a corrupted value: ${JSON.stringify(xss.wrongArgs[0])}`);
         }
         console.log(`  hostile-project check: ${xss.handlerCalls} handlers ran, payload executed: ${xss.xss || 'no'}`);
+
+        // The tag manager (shared by all three pages) renders tags, names and
+        // paths into chips and inline handlers of its own.
+        const tm = await page.evaluate(async (hostile) => {
+          const seen = [];
+          ['toggleProjectTag', 'removeTag', 'saveIndividualProject', 'explainAutoTag'].forEach((name) => {
+            window[name] = (...args) => seen.push([name, ...args]);
+          });
+          const s = sharedTagManager;
+          s.allTags = new Set(hostile.tags);
+          s.autoEverywhere = new Set();
+          s.autoTagsByPath = new Map([[hostile.path, [hostile.tags[1]]]]);
+          s.userTagsByPath = new Map([[hostile.path, [hostile.tags[0]]]]);
+          s.savedTagsByPath = new Map([[hostile.path, []]]);
+          s.names = new Map([[hostile.path, hostile.name]]);
+          s.dirty = new Set([hostile.path]);
+          s.pending = 0;
+          const modal = document.getElementById('tagModal');
+          modal.classList.remove('modal-hidden');
+          renderCurrentTags();
+          renderProjectTagAssignment();
+          const live = '#currentTags, #projectTagAssignment';
+          modal.querySelectorAll('#currentTags button, #projectTagAssignment button, #projectTagAssignment .predefined-tag')
+            .forEach((el) => el.click());
+          document.querySelectorAll(live).forEach((root) => root.querySelectorAll('*').forEach((el) =>
+            el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))));
+          await new Promise((r) => setTimeout(r, 300));
+          const out = {
+            xss: window.__xss || null,
+            injected: Array.from(document.querySelectorAll(live))
+              .reduce((n, root) => n + root.querySelectorAll('img, svg, script, b').length, 0),
+            calls: seen.map(([n]) => n).sort().join(),
+            wrongArgs: seen.filter(([n, a, b]) =>
+              n === 'saveIndividualProject' ? a !== hostile.path
+                : n === 'toggleProjectTag' ? a !== hostile.path || !hostile.tags.includes(b)
+                  : !hostile.tags.includes(a)),
+          };
+          modal.classList.add('modal-hidden');
+          return out;
+        }, HOSTILE);
+        if (tm.xss) fail(file, `XSS payload executed in the tag manager via ${tm.xss}`);
+        if (tm.injected) fail(file, `${tm.injected} injected element(s) in the tag manager`);
+        // 2 remove buttons, 1 save button, 1 locked (auto) chip, 1 toggle chip
+        if (tm.calls !== 'explainAutoTag,removeTag,removeTag,saveIndividualProject,toggleProjectTag') {
+          fail(file, `tag manager handlers ran as "${tm.calls}"`);
+        }
+        if (tm.wrongArgs.length) fail(file, `tag manager handlers received a corrupted value: ${JSON.stringify(tm.wrongArgs[0])}`);
+        console.log(`  hostile tag-manager check: handlers ran (${tm.calls.split(',').length}), payload executed: ${tm.xss || 'no'}`);
+      }
+
+      if (file === 'claude-tracker.html') {
+        const claude = await page.evaluate(async (hostile) => {
+          document.getElementById('searchInput').value = '';
+          const seen = [];
+          ['openFolder', 'copyPath', 'launchClaude', 'launchClaudeYOLO', 'viewClaudeFile', 'viewClaudeSettings',
+            'refreshProject', 'ignoreDirectory', 'toggleFavorite', 'openGitHub'].forEach((name) => {
+            window[name] = (p) => seen.push([name, p]);
+          });
+          projectsData = [{
+            name: hostile.name, path: hostile.path, claudeRole: hostile.description,
+            hasClaudeFile: true, hasClaudeDir: true, permissionCount: hostile.technologies,
+            lastActivity: hostile.category, status: hostile.category, projectType: hostile.technologies,
+          }];
+          // Without project details the card must say so, not claim a git state.
+          projectMeta = new Map();
+          filterProjects();
+          const pendingText = document.querySelector('.project-card').textContent;
+          // Tags, technologies and the git summary are borrowed from the projects cache.
+          projectMeta = new Map([[hostile.path, {
+            ...hostile,
+            lastCommitDate: hostile.name,
+            githubActions: { status: hostile.category, workflowName: hostile.name, lastRun: hostile.technologies },
+            localVsRemote: { isSynced: false, hasUncommittedChanges: false, aheadCount: 0, behindCount: 0, description: hostile.description },
+          }]]);
+          filterProjects();
+          const card = document.querySelector('.project-card');
+          if (!card) return { error: 'hostile Claude project did not render' };
+          card.querySelectorAll('button, .favorite-star').forEach((el) => el.click());
+          document.querySelectorAll('.project-card *, #stats *').forEach((el) =>
+            el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+          await new Promise((r) => setTimeout(r, 300));
+          return {
+            xss: window.__xss || null,
+            injectedElements: document.querySelectorAll('.project-card img, .project-card svg, .project-card script, .project-card b, #stats b, #stats img').length,
+            handlerCalls: seen.length,
+            wrongArgs: seen.filter(([n, p]) =>
+              n === 'openGitHub' ? p !== hostile.gitHubUrl : p !== hostile.path),
+            pendingHonest: /Scanning…/.test(pendingText) && !/Not a repo|N\/A|Synced/.test(pendingText),
+            tagsShown: card.querySelectorAll('.project-tags .tag').length,
+          };
+        }, HOSTILE);
+        if (claude.error) fail(file, claude.error);
+        if (claude.xss) fail(file, `XSS payload executed via ${claude.xss}`);
+        if (claude.injectedElements) fail(file, `${claude.injectedElements} injected element(s) on the Claude page`);
+        if (claude.handlerCalls !== 10) fail(file, `${claude.handlerCalls} of 10 inline handlers ran for the hostile Claude card`);
+        if (claude.wrongArgs && claude.wrongArgs.length) {
+          fail(file, `handlers received a corrupted value: ${JSON.stringify(claude.wrongArgs[0])}`);
+        }
+        if (!claude.pendingHonest) fail(file, 'a project without scan details is shown with a made-up git state');
+        if (claude.tagsShown !== 4) fail(file, `expected status, type and 2 project tags on the card, saw ${claude.tagsShown}`);
+        console.log(`  hostile Claude-project check: ${claude.handlerCalls} handlers ran, payload executed: ${claude.xss || 'no'}`);
       }
 
       if (file === 'git-tracker.html') {

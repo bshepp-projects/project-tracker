@@ -109,18 +109,57 @@ describe('CacheManager', () => {
     });
   });
 
-  describe('removeTag', () => {
-    it('removes tag from cache tags set and all projects', async () => {
+  describe('patchProjects', () => {
+    it('changes only the projects the callback returns a patch for, and rebuilds the tag set', async () => {
       await cacheManager.updateProjectsCache([
-        { name: 'p1', tags: ['web', 'backend'] } as unknown as Project,
-        { name: 'p2', tags: ['web', 'ai'] } as unknown as Project,
+        { name: 'p1', path: '/p1', tags: ['web', 'backend'] } as unknown as Project,
+        { name: 'p2', path: '/p2', tags: ['web', 'ai'] } as unknown as Project,
       ]);
 
-      cacheManager.removeTag('web');
+      const changed = await cacheManager.patchProjects((p) =>
+        p.path === '/p1' ? { tags: ['backend', 'new'] } : null
+      );
 
-      expect(cacheManager.cache.tags.has('web')).toBe(false);
-      expect(cacheManager.cache.projects[0].tags).toEqual(['backend']);
-      expect(cacheManager.cache.projects[1].tags).toEqual(['ai']);
+      expect(changed).toBe(1);
+      expect(cacheManager.cache.projects[0].tags).toEqual(['backend', 'new']);
+      expect(cacheManager.cache.projects[1].tags).toEqual(['web', 'ai']);
+      expect([...cacheManager.cache.tags].sort()).toEqual(['ai', 'backend', 'new', 'web']);
+    });
+
+    it('keeps the cache age and persists the change', async () => {
+      await cacheManager.updateProjectsCache([
+        { name: 'p1', path: '/p1', tags: ['web'] } as unknown as Project,
+      ]);
+      cacheManager.cache.timestamp = 12345;
+
+      await cacheManager.patchProjects(() => ({ isFavorite: true }));
+
+      expect(cacheManager.cache.timestamp).toBe(12345);
+      const onDisk = JSON.parse(await fs.readFile(cacheFilePath, 'utf8'));
+      expect(onDisk.timestamp).toBe(12345);
+      expect(onDisk.projects[0].isFavorite).toBe(true);
+    });
+
+    it('does not write anything when no project matches', async () => {
+      await cacheManager.updateProjectsCache([
+        { name: 'p1', path: '/p1', tags: ['web'] } as unknown as Project,
+      ]);
+      await fs.unlink(cacheFilePath);
+
+      expect(await cacheManager.patchProjects(() => null)).toBe(0);
+      await expect(fs.access(cacheFilePath)).rejects.toThrow();
+    });
+  });
+
+  describe('replaceProject', () => {
+    it('drops tags that no project carries any more', async () => {
+      await cacheManager.updateProjectsCache([
+        { name: 'p1', path: '/p1', tags: ['web', 'gone'] } as unknown as Project,
+      ]);
+
+      await cacheManager.replaceProject({ name: 'p1', path: '/p1', tags: ['web'] } as unknown as Project);
+
+      expect([...cacheManager.cache.tags]).toEqual(['web']);
     });
   });
 

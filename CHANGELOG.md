@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Buttons and refreshes: a click-through audit of all three pages
+Every control was exercised in a real browser against a scratch set of projects. What did not do what it said:
+
+- **🔄 Refresh did not rescan.** On the Project page it only re-read the cache, so a commit made a minute ago never showed; when the cache was old it started a scan but displayed the old data and stopped. Refresh (and Ctrl+R) now forces a rescan, keeps the current cards on screen, and swaps in the new data by itself when the scan finishes. The same on the Git page, which had a 15-second window where Refresh did nothing.
+- **Hiding a project emptied the page** until a full rescan finished (seconds locally, minutes over a network share). Hide/unhide now take effect at once and nothing else moves; adding or clearing pinned projects no longer blanks the list either.
+- **Saved tags vanished on reload**, and never appeared on the Git page's cards or in a reopened tag manager, until the next rescan: saving wrote `user-data.json` but not the cache the pages read. The cache is now updated with the save.
+- **"Cancel" in the tag manager kept the edits** on the Project page. All three pages now share one tag manager that edits a working copy; closing without saving discards (and says so).
+- **Removing an auto-detected tag only appeared to work** — it came back on the next scan. Auto-detected tags are now shown locked 🔒; only your own tags are stored (saving used to copy the auto tags into your tag list).
+- **Copy buttons were dead on a plain-http LAN address** (a reverse-proxied deployment): `navigator.clipboard` does not exist there and the call threw before any fallback. All copying now goes through one helper with a working fallback.
+- **📋 Copy popped an alert box** saying "Path copied" instead of flashing the button.
+- **The Claude page showed "Sync: Local", "CI/CD: N/A" and "Last Commit: Unknown" for every project**, never showed a GitHub button or tag tiles, and its search ignored technology and tags: the Claude scan does not return those fields. They are now filled in from the project scan; until that has reached a project the card says "Scanning…".
+- The Claude page threw instead of showing sample data when the backend was unreachable.
+- **A favorite was not re-sorted to the top** until something else redrew the list, and a favorite the server failed to save still showed as starred. It now re-sorts at once and rolls back with a message on failure.
+- Project search did not match the path, though its placeholder said it did.
+- Git Fetch / Pull / Push copied `cd "…" && git …`, which Windows PowerShell rejects; they now copy `git -C "…" fetch`, which works in any shell.
+- Per-card 🔄 Refresh gave no sign it had finished (the "Updated!" label was written to a button that had just been replaced); it now confirms with a notification.
+- README / CLAUDE.md / settings paths were copied with a `/` glued onto a Windows path.
+- A project that is not a git repository was described as "Local repository only (no remote configured)"; "No upstream" hid uncommitted changes.
+- Tag tiles counted hidden projects; warning notifications had no colour of their own; a few tooltips described things the buttons do not do.
+
+### Fixed (server)
+- **Launching a program that is not installed crashed the server.** With the action bridge on, a missing `wt.exe` / `xdg-open` / `x-terminal-emulator` raised an unhandled error event — after the request had already been answered "launched". It now returns an error and the page copies the command instead.
+- `/projects/cached` compared the cache with discovery by count; it now compares the set of paths, drops projects that are no longer configured straight away, and no longer rescans on every request when a project cannot be analyzed or the configuration is empty.
+- A tag or favorite saved while a long scan was running could be overwritten by that scan's result.
+- A discovery walk cut short by the folder limit is now reported instead of silently showing a partial list.
+- `DELETE /api/tags/:name` reports when the tag is still auto-detected rather than claiming it is gone.
+- New: `GET /api/projects/scan-status`, `autoTags` on each project.
+
+### Dependencies
+- Cleared all 7 Dependabot alerts (cross-spawn ×3, minimatch ×2, glob, esbuild) — all in the dev/test toolchain, none in the running server. `npm audit` reports 0. jest still pins vulnerable glob/minimatch ranges, so the patched versions are forced with npm `overrides`; tsx was bumped for esbuild.
+- The patched glob/minimatch need **Node 20+** for development and CI (was 18, long out of support). CI now runs on Node 22.
+
 ### Git Tracker accuracy, sorting and filtering
 - **A failed GitHub Actions run was shown as passed** on all three pages: any completed run was reported as `success`. The run's conclusion is now used (passed / failed / cancelled / running).
 - **A git failure no longer reads as "clean, up to date".** When `git status` fails (timeout, "dubious ownership", damaged repo) the repository carries `gitError` and the card says so.

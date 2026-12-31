@@ -50,7 +50,7 @@ export interface AppDependencies {
   /** Repo root holding the HTML pages + shared/; when set they are served at /. */
   staticRoot?: string;
   /** Test seam: override the spawn runner. */
-  spawnAction?: (file: string, args: string[]) => void;
+  spawnAction?: (file: string, args: string[]) => void | Promise<void>;
   /** Test seam: override the platform used to build commands. */
   actionPlatform?: NodeJS.Platform;
 }
@@ -120,15 +120,32 @@ export function createApp(deps: AppDependencies): express.Express {
 
   const validationPaths = () => [...deps.getScanDirectories(), ...deps.getProjectRoots()];
 
+  // A project is hidden exactly when its resolved path is an absolute entry
+  // of `exclude` - the same rule discovery applies. Asking the live config
+  // (rather than trusting a flag stored in the cache) means hide/unhide take
+  // effect at once, with no rescan.
+  const isHiddenPath = (projectPath: string): boolean => {
+    const target = path.resolve(projectPath);
+    return deps.getScanExclude().some((e) => path.isAbsolute(e) && path.resolve(e) === target);
+  };
+
   app.use('/api', createHealthRouter());
-  app.use('/api', createProjectsRouter(deps.projectAnalyzer, deps.cacheManager, deps.resolveProjects, validationPaths));
+  app.use(
+    '/api',
+    createProjectsRouter(
+      deps.projectAnalyzer,
+      deps.cacheManager,
+      deps.resolveProjects,
+      validationPaths,
+      isHiddenPath
+    )
+  );
   app.use(
     '/api',
     createDirectoriesRouter(
       deps.getScanDirectories,
       deps.setScanDirectories,
       deps.saveDirectories,
-      deps.cacheManager,
       deps.getScanExclude,
       deps.setScanExclude,
       validationPaths,
@@ -140,7 +157,7 @@ export function createApp(deps: AppDependencies): express.Express {
     '/api',
     createTagsRouter(deps.userData, deps.cacheManager, deps.projectAnalyzer, deps.resolveProjects, validationPaths)
   );
-  app.use('/api', createFavoritesRouter(deps.userData, validationPaths));
+  app.use('/api', createFavoritesRouter(deps.userData, validationPaths, deps.cacheManager));
   app.use('/api', createClaudeRouter(deps.claudeAnalyzer, deps.resolveProjects));
   app.use('/api', createGitRouter(deps.gitAnalyzer, deps.resolveProjects, validationPaths));
   app.use(
