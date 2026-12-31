@@ -36,17 +36,22 @@ const UNSAFE_PATH_REASON =
  * a name spelled. shared/shared.js applies the same rules (shellQuotePath).
  */
 export function quotePathForShell(target: string, isWindows: boolean): string | null {
-  if (/[\u0000-\u001f\u007f]/.test(target)) return null;
+  // Control characters and line separators: a pasted line break runs whatever precedes it.
+  if (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(target)) return null;
   if (isWindows) {
     // Double quotes are understood by PowerShell, cmd and Git Bash alike.
-    // Inside them $ and ` expand (PowerShell, bash), % does in cmd, PowerShell
-    // also takes curly quotes as quotes, and a trailing \ swallows the quote.
-    return /[$`"%\u201c\u201d\u201e]|\\$/.test(target) ? null : `"${target}"`;
+    // Inside them $ and ` expand (PowerShell, bash), % and ! can in cmd,
+    // PowerShell also ends the string at a curly double quote, and a
+    // trailing \ swallows the closing quote.
+    return /[$`"%!\u201c\u201d\u201e]|\\$/.test(target) ? null : `"${target}"`;
   }
   // Single quotes are literal in sh, bash, zsh and fish - bar a quote itself.
-  if (!target.includes("'")) return `'${target}'`;
-  // A name with an apostrophe: double quotes, if nothing in it expands there.
-  return /[$`"\\!]/.test(target) ? null : `"${target}"`;
+  // PowerShell, which also runs on Linux and macOS, ends a single-quoted
+  // string at a curly quote as well, and fish reads a final backslash as
+  // escaping the closing quote. None of those may sit inside single quotes.
+  if (!/['\u2018\u2019\u201a\u201b]|\\$/.test(target)) return `'${target}'`;
+  // Otherwise double quotes, if nothing in the name expands or ends them there.
+  return /[$`"\\!\u201c\u201d\u201e]/.test(target) ? null : `"${target}"`;
 }
 
 export function isActionName(value: string): value is ActionName {

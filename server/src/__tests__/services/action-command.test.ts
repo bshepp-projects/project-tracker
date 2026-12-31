@@ -80,12 +80,37 @@ describe('buildActionCommand', () => {
       expect(buildActionCommand('launch-claude-yolo', "/home/u/it's $(id)", 'darwin').kind).toBe('refused');
     });
 
+    // PowerShell runs on Linux and macOS too, and it ends a quoted string at a
+    // curly quote just as it does at a straight one.
+    it('POSIX: a curly quote never sits inside single quotes', () => {
+      for (const q of ['\u2018', '\u2019', '\u201a', '\u201b']) {
+        const quoted = quotePathForShell(`/home/u/a${q}; id; ${q}b`, false);
+        expect(quoted).toBe(`"/home/u/a${q}; id; ${q}b"`); // literal inside double quotes
+      }
+      // ...and a curly double quote never sits inside double quotes.
+      for (const q of ['\u201c', '\u201d', '\u201e']) {
+        expect(quotePathForShell(`/home/u/it's a${q}b`, false)).toBeNull();
+      }
+      expect(quotePathForShell('/home/u/bob\u2019s app', false)).toBe('"/home/u/bob\u2019s app"');
+    });
+
+    it('POSIX: refuses a trailing backslash and line-separator characters', () => {
+      expect(quotePathForShell('/home/u/a\\', false)).toBeNull();
+      for (const c of ['\u0085', '\u2028', '\u2029']) {
+        expect(quotePathForShell(`/home/u/a${c}b`, false)).toBeNull();
+      }
+    });
+
     it('Windows: double quotes for an ordinary path, spaces and & included', () => {
       expect(quotePathForShell('C:\\my proj & co', true)).toBe('"C:\\my proj & co"');
     });
 
-    it('Windows: refuses what still expands inside double quotes ($ ` % and stray quotes)', () => {
-      for (const bad of ['C:\\a$(calc)', 'C:\\a`b', 'C:\\a%PATH%b', 'C:\\a"b', 'C:\\a\u201cb', 'C:\\']) {
+    it('Windows: a curly single quote is literal inside double quotes', () => {
+      expect(quotePathForShell('C:\\bob\u2019s app', true)).toBe('"C:\\bob\u2019s app"');
+    });
+
+    it('Windows: refuses what still expands inside double quotes ($ ` % ! and stray quotes)', () => {
+      for (const bad of ['C:\\a$(calc)', 'C:\\a`b', 'C:\\a%PATH%b', 'C:\\a!PATH!b', 'C:\\a"b', 'C:\\a\u201cb', 'C:\\']) {
         expect(quotePathForShell(bad, true)).toBeNull();
       }
     });

@@ -256,18 +256,22 @@ const UNSAFE_PATH_NOTE = 'this folder\'s name contains characters (such as $, `,
 // same rules to the commands it builds (quotePathForShell in action-command.ts).
 function shellQuotePath(path) {
     const p = String(path);
-    if (/[\u0000-\u001f\u007f]/.test(p)) return null;
+    // Control characters and line separators: a pasted line break runs whatever precedes it.
+    if (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(p)) return null;
     if (isWindowsPath(p)) {
         // Double quotes are understood by PowerShell, cmd and Git Bash alike.
-        // Inside them $ and ` expand (PowerShell, bash), % does in cmd,
-        // PowerShell also takes curly quotes as quotes, and a trailing \
-        // swallows the closing quote.
-        return /[$`"%\u201c\u201d\u201e]|\\$/.test(p) ? null : `"${p}"`;
+        // Inside them $ and ` expand (PowerShell, bash), % and ! can in cmd,
+        // PowerShell also ends the string at a curly double quote, and a
+        // trailing \ swallows the closing quote.
+        return /[$`"%!\u201c\u201d\u201e]|\\$/.test(p) ? null : `"${p}"`;
     }
     // Single quotes are literal in sh, bash, zsh and fish - bar a quote itself.
-    if (!p.includes("'")) return `'${p}'`;
-    // A name with an apostrophe: double quotes, if nothing in it expands there.
-    return /[$`"\\!]/.test(p) ? null : `"${p}"`;
+    // PowerShell, which also runs on Linux and macOS, ends a single-quoted
+    // string at a curly quote as well, and fish reads a final backslash as
+    // escaping the closing quote. None of those may sit inside single quotes.
+    if (!/['\u2018\u2019\u201a\u201b]|\\$/.test(p)) return `'${p}'`;
+    // Otherwise double quotes, if nothing in the name expands or ends them there.
+    return /[$`"\\!\u201c\u201d\u201e]/.test(p) ? null : `"${p}"`;
 }
 
 function claudeFallbackCommand(path, yolo) {

@@ -116,6 +116,9 @@ async function main() {
           posix: gitCommand('/home/u/$(touch pwned)`id`', 'fetch'),
           posixApostrophe: claudeFallbackCommand("/home/u/bob's app", false),
           posixRefused: claudeFallbackCommand("/home/u/it's $(id)", true),
+          // PowerShell (also on Linux/macOS) ends a quoted string at a curly quote too.
+          posixCurly: gitCommand('/home/u/a\u2019; id; \u2018b', 'fetch'),
+          posixCurlyRefused: gitCommand("/home/u/it's a\u201d; id; \u201cb", 'fetch'),
           win: gitCommand('C:\\my proj & co', 'pull'),
           winRefused: [
             gitCommand('C:\\a$(calc)', 'fetch'),
@@ -132,6 +135,8 @@ async function main() {
         posix: "git -C '/home/u/$(touch pwned)`id`' fetch",
         posixApostrophe: 'cd "/home/u/bob\'s app" && claude',
         posixRefused: null,
+        posixCurly: 'git -C "/home/u/a\u2019; id; \u2018b" fetch',
+        posixCurlyRefused: null,
         win: 'git -C "C:\\my proj & co" pull',
         winRefused: [null, null, null],
         venvPlain: 'C:\\proj\\app\\.venv\\Scripts\\activate',
