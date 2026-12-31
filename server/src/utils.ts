@@ -194,11 +194,31 @@ export async function mapLimit<T, R>(
 /** How many projects to analyze at once during a scan. */
 export const SCAN_CONCURRENCY = 6;
 
-/** git remote URL (ssh or https) -> the repository's GitHub web URL. */
-export function toGitHubWebUrl(remoteUrl: string): string {
-  return remoteUrl
-    .trim()
-    .replace(/^git@github\.com:/, 'https://github.com/')
-    .replace(/^ssh:\/\/git@github\.com\//, 'https://github.com/')
-    .replace(/\.git\/?$/, '');
+// owner / repository as GitHub allows them; a lone "." or ".." is not a name.
+const GH_NAME = '(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+';
+const GH_TAIL = `(${GH_NAME})/(${GH_NAME}?)(?:\\.git)?/?$`;
+/** git@github.com:owner/repo(.git) */
+const GH_SCP_REMOTE = new RegExp(`^(?:[A-Za-z0-9._-]+@)?github\\.com:/?${GH_TAIL}`, 'i');
+/** https://[user[:token]@]github.com[:port]/owner/repo(.git), also ssh:// and git:// */
+const GH_URL_REMOTE = new RegExp(
+  `^(?:https?|ssh|git|git\\+ssh)://(?:[^@/\\s]+@)?(?:www\\.)?github\\.com(?::\\d+)?/${GH_TAIL}`,
+  'i'
+);
+
+/**
+ * The GitHub web URL of a git remote, or null when the remote is not a
+ * github.com repository.
+ *
+ * The remote is read from a scanned folder's .git/config - written by whoever
+ * made that folder - and the pages open the result in the browser. So it is
+ * rebuilt from a parsed owner/repo and never passed through: a remote such as
+ * "javascript:...//github.com/x" used to count as GitHub (it "includes
+ * github.com") and reach window.open unchanged, and credentials embedded in an
+ * https remote used to survive into the link.
+ */
+export function toGitHubWebUrl(remoteUrl: string | null | undefined): string | null {
+  if (!remoteUrl) return null;
+  const remote = remoteUrl.trim();
+  const match = GH_SCP_REMOTE.exec(remote) ?? GH_URL_REMOTE.exec(remote);
+  return match ? `https://github.com/${match[1]}/${match[2]}` : null;
 }

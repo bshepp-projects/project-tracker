@@ -35,6 +35,10 @@ Every control was exercised in a real browser against a scratch set of projects.
 - `DELETE /api/tags/:name` reports when the tag is still auto-detected rather than claiming it is gone.
 - New: `GET /api/projects/scan-status`, `autoTags` on each project.
 
+### Security
+- **A git remote could run script in the page.** A folder's `.git/config` can name a remote such as `javascript:...//github.com/x`. It counted as GitHub because it contains "github.com", and the Project and Claude pages handed it to `window.open` unchanged. The server now parses the remote and rebuilds `https://github.com/owner/repo` (anything else is not GitHub, and credentials embedded in an https remote no longer end up in the link). All three pages share one `openGitHub` that refuses anything but an https GitHub address.
+- **A folder name could run commands when a copied command was pasted.** Copied commands put the path in double quotes, where a shell still expands `$(...)`, backticks and (cmd) `%VAR%`. Paths are now quoted so the shell takes them literally, on the pages and in the commands the server builds. A name that cannot be quoted safely in every shell gets no command, and the page says why.
+
 ### Dependencies
 - Cleared all 7 Dependabot alerts (cross-spawn ×3, minimatch ×2, glob, esbuild) — all in the dev/test toolchain, none in the running server. `npm audit` reports 0. jest still pins vulnerable glob/minimatch ranges, so the patched versions are forced with npm `overrides`; tsx was bumped for esbuild.
 - The patched glob/minimatch need **Node 20+** for development and CI (was 18, long out of support). CI now runs on Node 22.

@@ -1,4 +1,4 @@
-import { buildActionCommand } from '../../services/action-command';
+import { buildActionCommand, quotePathForShell } from '../../services/action-command';
 
 describe('buildActionCommand', () => {
   const P = '/home/user/projects/demo';
@@ -51,7 +51,56 @@ describe('buildActionCommand', () => {
     expect(win).toEqual({ kind: 'copy', text: 'C:\\proj\\app\\venv\\Scripts\\activate' });
 
     const nix = buildActionCommand('activate-venv', P, 'linux');
-    expect(nix).toEqual({ kind: 'copy', text: `source "${P}/venv/bin/activate"` });
+    expect(nix).toEqual({ kind: 'copy', text: `source '${P}/venv/bin/activate'` });
+  });
+
+  // A copied command is pasted into a shell by the user, and a project path
+  // is whatever a folder on disk happens to be called.
+  describe('copied commands take the path literally', () => {
+    it('POSIX: single quotes, so $(...) and backticks in a folder name do not run', () => {
+      const evil = '/home/u/$(touch pwned)`id`';
+      expect(buildActionCommand('launch-claude', evil, 'darwin')).toEqual({
+        kind: 'copy',
+        text: `cd '${evil}' && claude`,
+      });
+      expect(buildActionCommand('activate-venv', evil, 'linux')).toEqual({
+        kind: 'copy',
+        text: `source '${evil}/venv/bin/activate'`,
+      });
+    });
+
+    it('POSIX: a name with an apostrophe is double-quoted when nothing in it expands there', () => {
+      expect(quotePathForShell("/home/u/bob's app", false)).toBe(`"/home/u/bob's app"`);
+    });
+
+    it('POSIX: refuses a name that cannot be quoted safely in every shell', () => {
+      expect(quotePathForShell("/home/u/it's $(id)", false)).toBeNull();
+      expect(quotePathForShell("/home/u/a\\'; id #", false)).toBeNull();
+      expect(quotePathForShell('/home/u/line\nbreak', false)).toBeNull();
+      expect(buildActionCommand('launch-claude-yolo', "/home/u/it's $(id)", 'darwin').kind).toBe('refused');
+    });
+
+    it('Windows: double quotes for an ordinary path, spaces and & included', () => {
+      expect(quotePathForShell('C:\\my proj & co', true)).toBe('"C:\\my proj & co"');
+    });
+
+    it('Windows: refuses what still expands inside double quotes ($ ` % and stray quotes)', () => {
+      for (const bad of ['C:\\a$(calc)', 'C:\\a`b', 'C:\\a%PATH%b', 'C:\\a"b', 'C:\\a\u201cb', 'C:\\']) {
+        expect(quotePathForShell(bad, true)).toBeNull();
+      }
+    });
+
+    it('Windows venv: bare path when plain, PowerShell call form when it needs quoting, refused when unsafe', () => {
+      expect(buildActionCommand('activate-venv', 'C:\\proj\\app', 'win32', '.venv')).toEqual({
+        kind: 'copy',
+        text: 'C:\\proj\\app\\.venv\\Scripts\\activate',
+      });
+      expect(buildActionCommand('activate-venv', 'C:\\my proj\\app', 'win32')).toEqual({
+        kind: 'copy',
+        text: '& "C:\\my proj\\app\\venv\\Scripts\\activate"',
+      });
+      expect(buildActionCommand('activate-venv', 'C:\\a$(calc)', 'win32').kind).toBe('refused');
+    });
   });
 
   it('open-terminal opens a terminal at the path', () => {

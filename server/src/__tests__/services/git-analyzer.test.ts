@@ -48,6 +48,11 @@ describe('GitAnalyzer', () => {
     it('returns false for empty string', () => {
       expect(analyzer.isGitHubRepo('')).toBe(false);
     });
+
+    it('is not fooled by "github.com" appearing somewhere in another URL', () => {
+      expect(analyzer.isGitHubRepo('javascript:alert(1)//github.com/a/b')).toBe(false);
+      expect(analyzer.isGitHubRepo('https://evil.example/github.com/a/b')).toBe(false);
+    });
   });
 
   describe('formatDate', () => {

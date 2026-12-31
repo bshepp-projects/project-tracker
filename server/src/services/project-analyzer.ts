@@ -88,9 +88,9 @@ export class ProjectAnalyzer {
             this.gitAnalyzer.getStatus(projectPath),
           ]);
           const { tree: workingTreeStatus, branch: branchStatus } = gitStatus;
-          if (this.gitAnalyzer.isGitHubRepo(remoteUrl)) {
+          gitHubUrl = toGitHubWebUrl(remoteUrl);
+          if (gitHubUrl) {
             isGitHub = true;
-            gitHubUrl = toGitHubWebUrl(remoteUrl!);
             githubActions = await this.gitAnalyzer.getGitHubActions(projectPath);
           }
           if (lastCommit?.date) {

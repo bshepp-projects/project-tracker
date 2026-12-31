@@ -192,7 +192,8 @@ function closeOpenModals() {
 
 // Executes an action via the backend bridge when enabled; otherwise (or on
 // any failure) copies the equivalent command. Always honest about which
-// actually happened.
+// actually happened. legacyCommand is null when no command can be built
+// safely from this path (see shellQuotePath).
 async function runProjectAction(actionName, path, legacyCommand) {
     let failure = null; // why the bridge did not do it, when it was meant to
     if (localActionsEnabled) {
@@ -216,6 +217,10 @@ async function runProjectAction(actionName, path, legacyCommand) {
             failure = 'backend unreachable';
         }
     }
+    if (legacyCommand === null) {
+        showNotification(`⚠️ ${failure ? `Could not launch (${failure}), and no` : 'No'} command copied: ${UNSAFE_PATH_NOTE}`, 'warning');
+        return;
+    }
     if (!(await copyText(legacyCommand))) {
         window.prompt('Could not copy automatically - copy the command from here:', legacyCommand);
         return;
@@ -231,22 +236,55 @@ async function runProjectAction(actionName, path, legacyCommand) {
 // Used when the action bridge is off (the default) or fails. Chosen by the
 // shape of the project path, not the browser's OS: behind a reverse proxy the
 // browser may be on Windows while the projects live on a Linux box.
+//
+// These are pasted into a terminal by the user, and a project path is
+// whatever a folder on disk happens to be called - including one that came
+// out of a downloaded archive. Inside double quotes a shell still expands
+// $(...), `...` and (cmd) %VAR%, so `cd "<path>" && claude` would run whatever
+// such a name spelled. Every builder below therefore quotes the path so it is
+// taken literally (shellQuotePath) and returns null when that cannot be done.
 
 function isWindowsPath(path) {
     return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
 }
 
+const UNSAFE_PATH_NOTE = 'this folder\'s name contains characters (such as $, `, % or quotes) ' +
+    'that are not safe to paste into a shell — use 📋 Copy and open it by hand';
+
+// Quotes a path so a shell takes it literally; null when no quoting is safe
+// in every shell the command might be pasted into. The server applies the
+// same rules to the commands it builds (quotePathForShell in action-command.ts).
+function shellQuotePath(path) {
+    const p = String(path);
+    if (/[\u0000-\u001f\u007f]/.test(p)) return null;
+    if (isWindowsPath(p)) {
+        // Double quotes are understood by PowerShell, cmd and Git Bash alike.
+        // Inside them $ and ` expand (PowerShell, bash), % does in cmd,
+        // PowerShell also takes curly quotes as quotes, and a trailing \
+        // swallows the closing quote.
+        return /[$`"%\u201c\u201d\u201e]|\\$/.test(p) ? null : `"${p}"`;
+    }
+    // Single quotes are literal in sh, bash, zsh and fish - bar a quote itself.
+    if (!p.includes("'")) return `'${p}'`;
+    // A name with an apostrophe: double quotes, if nothing in it expands there.
+    return /[$`"\\!]/.test(p) ? null : `"${p}"`;
+}
+
 function claudeFallbackCommand(path, yolo) {
+    const quoted = shellQuotePath(path);
+    if (quoted === null) return null;
     const cmd = 'claude' + (yolo ? ' --dangerously-skip-permissions' : '');
     // ';' rather than '&&' on Windows: Windows Terminal defaults to Windows
     // PowerShell, which does not understand '&&'.
-    return isWindowsPath(path) ? `cd "${path}"; ${cmd}` : `cd "${path}" && ${cmd}`;
+    return isWindowsPath(path) ? `cd ${quoted}; ${cmd}` : `cd ${quoted} && ${cmd}`;
 }
 
 // `git -C <dir>` runs the same in PowerShell, cmd and POSIX shells, which
 // "cd ... && git ..." does not (Windows PowerShell rejects '&&').
+// `subcommand` is always a literal from this code, never data.
 function gitCommand(path, subcommand) {
-    return `git -C "${path}" ${subcommand}`;
+    const quoted = shellQuotePath(path);
+    return quoted === null ? null : `git -C ${quoted} ${subcommand}`;
 }
 
 // A file inside a project, using the separator the project path itself uses.
@@ -264,22 +302,57 @@ async function copyPath(path, button) {
     setTimeout(() => { button.textContent = originalText; }, 2000);
 }
 
+// Copies a command built by the helpers above, or says why there is none.
+function copyShellCommand(command, message) {
+    if (command === null) {
+        showNotification(`⚠️ No command copied: ${UNSAFE_PATH_NOTE}`, 'warning');
+        return Promise.resolve(false);
+    }
+    return copyToClipboard(command, message);
+}
+
+const VENV_DIR_NAMES = ['venv', '.venv', 'env'];
+
 function venvFallbackCommand(path, venvDir) {
-    const dir = venvDir || 'venv';
-    return isWindowsPath(path)
-        ? `${path.replace(/\//g, '\\')}\\${dir}\\Scripts\\activate`
-        : `source "${path}/${dir}/bin/activate"`;
+    // Only a directory name the server is known to report goes into a command.
+    const dir = VENV_DIR_NAMES.includes(venvDir) ? venvDir : 'venv';
+    if (isWindowsPath(path)) {
+        const script = joinProjectPath(path.replace(/\//g, '\\'), dir, 'Scripts', 'activate');
+        // A bare path runs in both cmd and PowerShell. One that needs quoting
+        // (a space, say) has to use PowerShell's call operator.
+        if (/^[\w.:\\-]+$/.test(script)) return script;
+        const quoted = shellQuotePath(script);
+        return quoted === null ? null : `& ${quoted}`;
+    }
+    const quoted = shellQuotePath(joinProjectPath(path, dir, 'bin', 'activate'));
+    return quoted === null ? null : `source ${quoted}`;
 }
 
 // --- Folder Actions ---
 
 function openFolder(path) {
-    const isWindows = navigator.platform.indexOf('Win') > -1;
-    const isMac = navigator.platform.indexOf('Mac') > -1;
-    const legacy = isWindows ? `explorer "${path.replace(/\//g, '\\')}"`
-                 : isMac ? `open "${path}"`
-                 : `xdg-open "${path}"`;
-    runProjectAction('open-folder', path, legacy);
+    let opener;
+    let target = path;
+    if (isWindowsPath(path)) {
+        opener = 'explorer';
+        target = path.replace(/\//g, '\\');
+    } else {
+        opener = navigator.platform.indexOf('Mac') > -1 ? 'open' : 'xdg-open';
+    }
+    const quoted = shellQuotePath(target);
+    runProjectAction('open-folder', path, quoted === null ? null : `${opener} ${quoted}`);
+}
+
+// The server only ever builds this address from a parsed github.com remote,
+// but a remote URL starts life in a scanned folder's .git/config - so never
+// hand window.open anything that is not a plain https GitHub address
+// ("javascript:..." there would run in this page).
+function openGitHub(url) {
+    if (typeof url !== 'string' || !/^https:\/\/github\.com\/[^\s]+$/.test(url)) {
+        showNotification('⚠️ No GitHub web address for this repository', 'warning');
+        return;
+    }
+    window.open(url, '_blank', 'noopener');
 }
 
 // --- Path Normalization ---

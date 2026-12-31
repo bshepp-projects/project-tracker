@@ -636,16 +636,7 @@
             copyToClipboard(joinProjectPath(path, 'README.md'), 'README path copied to clipboard! Open in your editor.');
         }
 
-        // getCICDStatus / getSyncStatus / copyPath live in shared/shared.js.
-
-        function openGitHub(gitHubUrl) {
-            if (gitHubUrl) {
-                window.open(gitHubUrl, '_blank');
-                showNotification('🔗 Opening GitHub repository in new window', 'success');
-            } else {
-                showNotification('❌ No GitHub URL available', 'error');
-            }
-        }
+        // getCICDStatus / getSyncStatus / copyPath / openGitHub live in shared/shared.js.
 
         function launchClaude(path) {
             runProjectAction('launch-claude', path,

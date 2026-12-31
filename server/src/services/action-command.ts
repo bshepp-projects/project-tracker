@@ -18,10 +18,51 @@ export type ActionName = (typeof ACTION_NAMES)[number];
 
 export type ActionCommand =
   | { kind: 'spawn'; file: string; args: string[] }
-  | { kind: 'copy'; text: string };
+  | { kind: 'copy'; text: string }
+  /** No command can be built safely from this path (see quotePathForShell). */
+  | { kind: 'refused'; reason: string };
+
+const UNSAFE_PATH_REASON =
+  'This folder\'s name contains characters (such as $, `, % or quotes) that are not safe to paste into a shell';
+
+/**
+ * Quote a path so that a shell takes it literally, or return null when no
+ * quoting is safe in every shell the command might be pasted into.
+ *
+ * A "copy" command is pasted into a terminal by the user, and a project path
+ * is whatever a folder on disk happens to be called - including one that
+ * arrived in a downloaded archive. Inside double quotes a shell still expands
+ * $(...), `...` and (cmd) %VAR%, so `cd "<path>" && claude` ran whatever such
+ * a name spelled. shared/shared.js applies the same rules (shellQuotePath).
+ */
+export function quotePathForShell(target: string, isWindows: boolean): string | null {
+  if (/[\u0000-\u001f\u007f]/.test(target)) return null;
+  if (isWindows) {
+    // Double quotes are understood by PowerShell, cmd and Git Bash alike.
+    // Inside them $ and ` expand (PowerShell, bash), % does in cmd, PowerShell
+    // also takes curly quotes as quotes, and a trailing \ swallows the quote.
+    return /[$`"%\u201c\u201d\u201e]|\\$/.test(target) ? null : `"${target}"`;
+  }
+  // Single quotes are literal in sh, bash, zsh and fish - bar a quote itself.
+  if (!target.includes("'")) return `'${target}'`;
+  // A name with an apostrophe: double quotes, if nothing in it expands there.
+  return /[$`"\\!]/.test(target) ? null : `"${target}"`;
+}
 
 export function isActionName(value: string): value is ActionName {
   return (ACTION_NAMES as readonly string[]).includes(value);
+}
+
+/** A copy command around a literally-quoted path, or a refusal when it cannot be quoted. */
+function copyCommand(
+  target: string,
+  isWindows: boolean,
+  build: (quoted: string) => string
+): ActionCommand {
+  const quoted = quotePathForShell(target, isWindows);
+  return quoted === null
+    ? { kind: 'refused', reason: UNSAFE_PATH_REASON }
+    : { kind: 'copy', text: build(quoted) };
 }
 
 export function buildActionCommand(
@@ -53,9 +94,7 @@ export function buildActionCommand(
       if (isWin) {
         return { kind: 'spawn', file: 'wt.exe', args: ['-d', projectPath, 'cmd', '/k', 'claude'] };
       }
-      if (isMac) {
-        return { kind: 'copy', text: `cd "${projectPath}" && claude` };
-      }
+      if (isMac) return copyCommand(projectPath, false, (q) => `cd ${q} && claude`);
       return {
         kind: 'spawn',
         file: 'x-terminal-emulator',
@@ -71,7 +110,7 @@ export function buildActionCommand(
         };
       }
       if (isMac) {
-        return { kind: 'copy', text: `cd "${projectPath}" && claude --dangerously-skip-permissions` };
+        return copyCommand(projectPath, false, (q) => `cd ${q} && claude --dangerously-skip-permissions`);
       }
       return {
         kind: 'spawn',
@@ -81,8 +120,14 @@ export function buildActionCommand(
 
     case 'activate-venv':
       // Cannot inject into the user's shell — always a copy, OS-correct.
-      if (isWin) return { kind: 'copy', text: `${projectPath}\\${venvDir}\\Scripts\\activate` };
-      return { kind: 'copy', text: `source "${projectPath}/${venvDir}/bin/activate"` };
+      if (isWin) {
+        const script = `${projectPath}\\${venvDir}\\Scripts\\activate`;
+        // A bare path runs in both cmd and PowerShell. One that needs quoting
+        // (a space, say) has to use PowerShell's call operator.
+        if (/^[\w.:\\-]+$/.test(script)) return { kind: 'copy', text: script };
+        return copyCommand(script, true, (q) => `& ${q}`);
+      }
+      return copyCommand(`${projectPath}/${venvDir}/bin/activate`, false, (q) => `source ${q}`);
 
     default:
       throw new Error(`Unknown action: ${action}`);

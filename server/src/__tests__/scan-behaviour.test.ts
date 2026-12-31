@@ -81,6 +81,32 @@ describe('toGitHubWebUrl', () => {
       'https://github.com/user/user.github.io'
     );
   });
+
+  // The remote comes from a scanned folder's .git/config and the result is
+  // opened by the pages, so it is rebuilt from owner/repo, never passed through.
+  it('returns null for anything that is not a github.com repository', () => {
+    for (const remote of [
+      "javascript:alert(document.domain)//github.com/a/b",
+      'https://evil.example/github.com/a/b',
+      'https://github.com.evil.example/a/b.git',
+      'https://evil.example/?x=https://github.com/a/b',
+      'git@gitlab.com:a/b.git',
+      'https://github.com/only-owner',
+      'https://github.com/a/b/tree/main',
+      'https://github.com/a/b"><script>alert(1)</script>',
+      '',
+    ]) {
+      expect(toGitHubWebUrl(remote)).toBeNull();
+    }
+    expect(toGitHubWebUrl(null)).toBeNull();
+  });
+
+  it('drops credentials, ports and other dressing from the remote', () => {
+    expect(toGitHubWebUrl('https://user:ghp_secret@github.com/a/b.git')).toBe('https://github.com/a/b');
+    expect(toGitHubWebUrl('ssh://git@github.com:22/a/b.git')).toBe('https://github.com/a/b');
+    expect(toGitHubWebUrl('git://github.com/a/.github')).toBe('https://github.com/a/.github');
+    expect(toGitHubWebUrl('  https://github.com/a/b/  ')).toBe('https://github.com/a/b');
+  });
 });
 
 describe('virtualenv detection', () => {
@@ -113,12 +139,12 @@ describe('virtualenv detection', () => {
     });
     const res = await request(app).post('/api/actions/activate-venv').send({ projectPath: dir });
     expect(res.body.mode).toBe('copy');
-    expect(res.body.text).toBe(`source "${dir}/.venv/bin/activate"`);
+    expect(res.body.text).toBe(`source '${dir}/.venv/bin/activate'`);
   });
 
   it('the builder defaults to "venv"', () => {
     const cmd = buildActionCommand('activate-venv', '/p', 'linux');
-    expect(cmd).toEqual({ kind: 'copy', text: 'source "/p/venv/bin/activate"' });
+    expect(cmd).toEqual({ kind: 'copy', text: "source '/p/venv/bin/activate'" });
   });
 });
 

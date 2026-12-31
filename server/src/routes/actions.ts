@@ -84,6 +84,10 @@ export function createActionsRouter(opts: ActionsRouterOptions): Router {
         res.json({ success: true, mode: 'copy', text: cmd.text });
         return;
       }
+      if (cmd.kind === 'refused') {
+        res.status(400).json({ success: false, unsafePath: true, error: cmd.reason });
+        return;
+      }
 
       try {
         await run(cmd.file, cmd.args);

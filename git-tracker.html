@@ -929,16 +929,6 @@
 
         // Action functions
 
-        function openGitHub(url) {
-            // The server only ever builds this from a github.com remote, but
-            // never hand window.open anything that is not plain https.
-            if (!/^https:\/\/github\.com\//.test(url)) {
-                showNotification('⚠️ No GitHub web address for this repository', 'warning');
-                return;
-            }
-            window.open(url, '_blank', 'noopener');
-        }
-
         // Re-read one repository. The grid is redrawn with the result, which
         // replaces this button, so success is reported as a notification.
         async function refreshRepo(path, button) {
@@ -969,18 +959,20 @@
             }
         }
 
+        // openGitHub lives in shared/shared.js.
+
         // The tracker never runs git commands that change anything - these
         // copy the command (gitCommand, shared.js: works in any shell).
         function gitFetch(path) {
-            copyToClipboard(gitCommand(path, 'fetch'), '📥 Git fetch command copied');
+            copyShellCommand(gitCommand(path, 'fetch'), '📥 Git fetch command copied');
         }
 
         function gitPull(path) {
-            copyToClipboard(gitCommand(path, 'pull'), '📥 Git pull command copied');
+            copyShellCommand(gitCommand(path, 'pull'), '📥 Git pull command copied');
         }
 
         function gitPush(path) {
-            copyToClipboard(gitCommand(path, 'push'), '📤 Git push command copied');
+            copyShellCommand(gitCommand(path, 'push'), '📤 Git push command copied');
         }
 
 

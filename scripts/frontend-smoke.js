@@ -100,6 +100,50 @@ async function main() {
       await page.type('#searchInput', 'zzz-no-match');
       await page.evaluate(() => toggleTheme());
 
+      // Two places where scanned data leaves the page: a GitHub address handed
+      // to window.open, and a folder path put into a command the user pastes
+      // into a shell. Neither may carry anything that executes.
+      const out = await page.evaluate(() => {
+        const opened = [];
+        const realOpen = window.open;
+        window.open = (u) => { opened.push(u); return null; };
+        openGitHub("javascript:window.__xss='open'");
+        openGitHub('https://evil.example/github.com/a/b');
+        openGitHub('https://github.com/a/b');
+        window.open = realOpen;
+        return {
+          opened,
+          posix: gitCommand('/home/u/$(touch pwned)`id`', 'fetch'),
+          posixApostrophe: claudeFallbackCommand("/home/u/bob's app", false),
+          posixRefused: claudeFallbackCommand("/home/u/it's $(id)", true),
+          win: gitCommand('C:\\my proj & co', 'pull'),
+          winRefused: [
+            gitCommand('C:\\a$(calc)', 'fetch'),
+            claudeFallbackCommand('C:\\a`b', false),
+            venvFallbackCommand('C:\\a%X%b', 'venv'),
+          ],
+          venvPlain: venvFallbackCommand('C:\\proj\\app', '.venv'),
+          venvSpace: venvFallbackCommand('C:\\my proj', 'venv'),
+          venvBadDir: venvFallbackCommand('/p', '$(id)'),
+        };
+      });
+      const expectOut = {
+        opened: ['https://github.com/a/b'],
+        posix: "git -C '/home/u/$(touch pwned)`id`' fetch",
+        posixApostrophe: 'cd "/home/u/bob\'s app" && claude',
+        posixRefused: null,
+        win: 'git -C "C:\\my proj & co" pull',
+        winRefused: [null, null, null],
+        venvPlain: 'C:\\proj\\app\\.venv\\Scripts\\activate',
+        venvSpace: '& "C:\\my proj\\venv\\Scripts\\activate"',
+        venvBadDir: "source '/p/venv/bin/activate'",
+      };
+      for (const [key, want] of Object.entries(expectOut)) {
+        if (JSON.stringify(out[key]) !== JSON.stringify(want)) {
+          fail(file, `${key}: got ${JSON.stringify(out[key])}, expected ${JSON.stringify(want)}`);
+        }
+      }
+
       if (file === 'project-tracker.html') {
         const xss = await page.evaluate(async (hostile) => {
           document.getElementById('searchInput').value = '';
