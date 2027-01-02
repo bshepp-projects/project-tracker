@@ -7,6 +7,8 @@ export interface Project {
   category: string;
   tags: string[];
   userTags: string[];
+  /** Tags derived from the project itself; they come back on every scan, so they cannot be removed by the user. */
+  autoTags?: string[];
   hasReadme: boolean;
   hasClaude: boolean;
   hasVenv: boolean;

@@ -24,7 +24,7 @@ interface TestAppOptions {
   scanDirectories?: string[];
   scanExclude?: string[];
   localActions?: { enabled: boolean; hostIsLoopback: boolean };
-  spawnAction?: (file: string, args: string[]) => void;
+  spawnAction?: (file: string, args: string[]) => void | Promise<void>;
   platform?: NodeJS.Platform;
   saveDirectories?: () => Promise<void>;
   security?: AppDependencies['security'];

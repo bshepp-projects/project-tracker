@@ -639,7 +639,7 @@
                     </div>
 
                     <div class="repo-actions">
-                        <button class="action-btn refresh-btn" onclick="refreshRepo('${ePath}')" title="Refresh this repository's git status and information">🔄 Refresh</button>
+                        <button class="action-btn refresh-btn" onclick="refreshRepo('${ePath}', this)" title="Refresh this repository's git status and information">🔄 Refresh</button>
                         <button class="action-btn open-github" onclick="openFolder('${ePath}')" title="Open repository directory in file explorer">📁 Open</button>
                         ${repo.isGitHub && repo.gitHubUrl ? `<button class="action-btn open-github" onclick="openGitHub('${eGitHubUrl}')" title="Open the GitHub repository in a new tab">🔗 GitHub</button>` : ''}
                         <button class="action-btn fetch-btn" onclick="gitFetch('${ePath}')" title="Copy 'git fetch' command to clipboard">📥 Fetch</button>
@@ -805,21 +805,23 @@
         }
 
         // Tags and technologies live in the projects cache, not the git scan.
-        async function loadProjectMeta() {
+        async function loadProjectMeta({ force = false } = {}) {
+            const apply = (projects) => {
+                projectMeta = new Map(Array.from(projects.values()).map(p => [p.path, {
+                    tags: Array.isArray(p.tags) ? p.tags : [],
+                    technologies: typeof p.technologies === 'string' ? p.technologies : '',
+                }]));
+                updateTagOptions();
+                filterRepos();
+            };
             try {
-                const response = await fetch(`${API_BASE_URL}/projects/cached`);
-                const data = await response.json();
-                if (data.success && Array.isArray(data.projects)) {
-                    projectMeta = new Map(data.projects.map(p => [p.path, {
-                        tags: Array.isArray(p.tags) ? p.tags : [],
-                        technologies: typeof p.technologies === 'string' ? p.technologies : '',
-                    }]));
-                }
+                // onUpdate: a project scan was running - apply its results when it finishes.
+                apply(await fetchProjectMeta({ force, onUpdate: apply }));
             } catch (error) {
                 console.warn('Could not load tags for repositories:', error.message);
+                updateTagOptions();
+                filterRepos();
             }
-            updateTagOptions();
-            filterRepos();
         }
 
         function updateStats() {
@@ -857,13 +859,13 @@
 
         // Load repositories from backend API
         let gitScanPollAttempts = 0;
-        async function loadReposFromAPI() {
+        let gitScanPollTimer = null;
+        // force: make the server rescan now even if it scanned moments ago
+        // (the 🔄 Refresh button). Only the first request of a poll chain forces.
+        async function loadReposFromAPI({ force = false } = {}) {
+            clearTimeout(gitScanPollTimer);
             try {
-                if (gitScanPollAttempts === 0) {
-                    showNotification('🔍 Scanning git repositories...', 'info');
-                }
-                
-                const response = await fetch(`${API_BASE_URL}/git/repos`);
+                const response = await fetch(`${API_BASE_URL}/git/repos${force ? '?refresh=true' : ''}`);
                 
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -876,24 +878,23 @@
                     updateTagOptions();
                     filterRepos();
 
-                    if (!data.fromCache) {
-                        // First background scan pass not done yet — poll until it lands.
+                    // The server answers at once with its last scan and says
+                    // whether a new one is running; poll until that lands so
+                    // the page never stays a scan behind. ~5 minutes of polls.
+                    if (data.scanning && gitScanPollAttempts < 100) {
                         gitScanPollAttempts++;
-                        if (gitScanPollAttempts <= 40) {
-                            showNotification(`🔄 Scanning git repos in the background (${reposData.length} so far)…`, 'info');
-                            setTimeout(loadReposFromAPI, 8000);
-                        } else {
-                            showNotification('⚠️ Git scan is taking a while — reload to check again.', 'warning');
-                        }
-                    } else if (data.scanning && gitScanPollAttempts < 40) {
-                        // Showing the previous scan while a fresh one runs —
-                        // check back soon so the page doesn't stay a scan behind.
-                        gitScanPollAttempts++;
-                        showNotification(`🔄 ${reposData.length} repositories — refreshing git status…`, 'info');
-                        setTimeout(loadReposFromAPI, 3000);
+                        setScanStatus(data.fromCache
+                            ? `🔄 Refreshing git status of ${reposData.length} repositories — showing the previous scan until it finishes…`
+                            : '🔄 Scanning git repositories…');
+                        gitScanPollTimer = setTimeout(loadReposFromAPI, 3000);
+                    } else if (data.scanning) {
+                        gitScanPollAttempts = 0;
+                        setScanStatus('⚠️ The git scan is still running after 5 minutes — click Refresh to check on it.');
                     } else {
                         gitScanPollAttempts = 0;
-                        showNotification(`✅ Found ${reposData.length} git repositories!`, 'success');
+                        setScanStatus('');
+                        const when = timeAgo(data.scanTime);
+                        showNotification(`✅ ${reposData.length} git repositor${reposData.length === 1 ? 'y' : 'ies'}${when ? ` (scanned ${when})` : ''}`, 'success');
                     }
                 } else {
                     throw new Error(data.error || 'Unknown API error');
@@ -901,6 +902,8 @@
                 
             } catch (error) {
                 console.warn('Failed to load repositories from API:', error.message);
+                gitScanPollAttempts = 0;
+                setScanStatus('');
                 showNotification(`⚠️ Backend offline - ${error.message}`, 'error');
                 
                 // Keep whatever is already on screen; with nothing loaded this
@@ -909,96 +912,67 @@
             }
         }
 
+        // The line above the grid that says a scan is running.
+        function setScanStatus(text) {
+            const el = document.getElementById('loading');
+            el.textContent = text;
+            el.style.display = text ? 'block' : 'none';
+        }
+
+        // 🔄 Refresh (and Ctrl+R): rescan every repository now. The current
+        // cards stay on screen and are replaced when the scan lands.
         async function refreshRepos() {
-            const loadingDiv = document.getElementById('loading');
-            const reposContainer = document.getElementById('repos');
-            
-            loadingDiv.style.display = 'block';
-            reposContainer.innerHTML = '';
-            
             gitScanPollAttempts = 0;
-            await loadReposFromAPI();
-            loadingDiv.style.display = 'none';
+            loadProjectMeta(); // tags may have changed on another page
+            await loadReposFromAPI({ force: true });
         }
 
         // Action functions
 
-        function openGitHub(url) {
-            // The server only ever builds this from a github.com remote, but
-            // never hand window.open anything that is not plain https.
-            if (!/^https:\/\/github\.com\//.test(url)) {
-                showNotification('⚠️ No GitHub web address for this repository', 'warning');
-                return;
+        // Re-read one repository. The grid is redrawn with the result, which
+        // replaces this button, so success is reported as a notification.
+        async function refreshRepo(path, button) {
+            const originalText = button ? button.textContent : '';
+            if (button) {
+                button.disabled = true;
+                button.textContent = '🔄 Refreshing...';
             }
-            window.open(url, '_blank', 'noopener');
+            try {
+                const response = await fetch(`${API_BASE_URL}/git/repos?path=${encodeURIComponent(path)}`);
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success || !Array.isArray(data.repositories) || data.repositories.length === 0) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                const repoIndex = reposData.findIndex(r => r.path === path);
+                if (repoIndex !== -1) {
+                    reposData[repoIndex] = data.repositories[0];
+                }
+                filterRepos();
+                showNotification(`✅ Refreshed ${data.repositories[0].name}`, 'success');
+            } catch (error) {
+                console.error('Error refreshing repository:', error);
+                showNotification(`❌ Could not refresh this repository: ${error.message}`, 'error');
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = originalText;
+                }
+            }
         }
 
-        function refreshRepo(path) {
-            const button = event.target;
-            const originalText = button.textContent;
-            const originalWidth = button.offsetWidth;
-            
-            // Set fixed width to prevent layout jumping
-            button.style.width = originalWidth + 'px';
-            button.textContent = '🔄 Refreshing...';
-            button.style.background = '#2196F3';
-            button.disabled = true;
+        // openGitHub lives in shared/shared.js.
 
-            // Call API to refresh just this repository
-            fetch(`${API_BASE_URL}/git/repos?path=${encodeURIComponent(path)}`)
-                .then(response => response.json())
-                .then(data => {
-                    if (!data.success || !Array.isArray(data.repositories) || data.repositories.length === 0) {
-                        throw new Error(data.error || 'No repository data returned');
-                    }
-                    // Update just this repo in the global array
-                    const repoIndex = reposData.findIndex(r => r.path === path);
-                    if (repoIndex !== -1) {
-                        reposData[repoIndex] = data.repositories[0];
-                        filterRepos(); // Re-render to show updated data
-                    }
-                    
-                    setTimeout(() => {
-                        button.textContent = '✅ Updated!';
-                        setTimeout(() => {
-                            button.textContent = originalText;
-                            button.style.background = '#17a2b8';
-                            button.style.width = ''; // Remove fixed width
-                            button.disabled = false;
-                        }, 1500);
-                    }, 500);
-                })
-                .catch(error => {
-                    console.error('Error refreshing repository:', error);
-                    button.textContent = '❌ Error';
-                    setTimeout(() => {
-                        button.textContent = originalText;
-                        button.style.background = '#17a2b8';
-                        button.style.width = ''; // Remove fixed width
-                        button.disabled = false;
-                    }, 2000);
-                });
-        }
-
+        // The tracker never runs git commands that change anything - these
+        // copy the command (gitCommand, shared.js: works in any shell).
         function gitFetch(path) {
-            const command = `cd "${path}" && git fetch`;
-            navigator.clipboard.writeText(command).then(() => {
-                showNotification('📥 Git fetch command copied', 'info');
-            });
+            copyShellCommand(gitCommand(path, 'fetch'), '📥 Git fetch command copied');
         }
 
         function gitPull(path) {
-            const command = `cd "${path}" && git pull`;
-            navigator.clipboard.writeText(command).then(() => {
-                showNotification('📥 Git pull command copied', 'info');
-            });
+            copyShellCommand(gitCommand(path, 'pull'), '📥 Git pull command copied');
         }
 
         function gitPush(path) {
-            const command = `cd "${path}" && git push`;
-            navigator.clipboard.writeText(command).then(() => {
-                showNotification('📤 Git push command copied', 'info');
-            });
+            copyShellCommand(gitCommand(path, 'push'), '📤 Git push command copied');
         }
 
 
@@ -1010,6 +984,16 @@
             restoreControls();
             loadProjectMeta();
             await loadReposFromAPI();
+        });
+
+        // Allow Enter key to add a directory or a tag
+        document.addEventListener('DOMContentLoaded', () => {
+            const onEnter = (id, action) => {
+                const input = document.getElementById(id);
+                if (input) input.addEventListener('keypress', (e) => { if (e.key === 'Enter') action(); });
+            };
+            onEnter('newDirectoryPath', addDirectory);
+            onEnter('newTagInput', addNewTag);
         });
 
         // Tag management comes from shared.js (real, backed by the tags API);

@@ -102,8 +102,24 @@ describe('Local actions bridge', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.mode).toBe('copy');
-    expect(res.body.text).toBe(`source "${scanDir}/venv/bin/activate"`);
+    expect(res.body.text).toBe(`source '${scanDir}/venv/bin/activate'`);
     expect(spawnAction).not.toHaveBeenCalled();
+  });
+
+  it('refuses (400 unsafePath) to build a copy command from a path a shell would expand', async () => {
+    const evil = path.join(scanDir, "it's $(id)");
+    const app = createTestApp({
+      scanDirectories: [scanDir],
+      localActions: { enabled: true, hostIsLoopback: true },
+      platform: 'linux',
+    });
+
+    const res = await request(app).post('/api/actions/activate-venv').send({ projectPath: evil });
+
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(res.body.unsafePath).toBe(true);
+    expect(res.body.text).toBeUndefined();
   });
 
   it('GET /api/actions/status reflects whether the bridge is usable', async () => {

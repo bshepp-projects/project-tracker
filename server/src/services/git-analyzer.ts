@@ -112,7 +112,8 @@ export class GitAnalyzer {
         this.getBranchCount(projectPath),
       ]);
       const { branch: branchStatus, tree: workingTreeStatus, error: gitError } = status;
-      const isGitHub = this.isGitHubRepo(remoteUrl);
+      const gitHubUrl = toGitHubWebUrl(remoteUrl);
+      const isGitHub = gitHubUrl !== null;
 
       let githubActions: GitHubActionsInfo | null = null;
       if (isGitHub) {
@@ -126,7 +127,7 @@ export class GitAnalyzer {
         currentBranch,
         remoteUrl,
         isGitHub,
-        gitHubUrl: isGitHub && remoteUrl ? toGitHubWebUrl(remoteUrl) : null,
+        gitHubUrl,
         hasGitignore,
         lastCommit,
         branchStatus: branchStatus.description,
@@ -181,9 +182,9 @@ export class GitAnalyzer {
     return result.error ? null : result.stdout.trim() || null;
   }
 
+  /** True only for a remote that parses as a github.com repository (see toGitHubWebUrl). */
   isGitHubRepo(remoteUrl: string | null): boolean {
-    if (!remoteUrl) return false;
-    return remoteUrl.includes('github.com');
+    return toGitHubWebUrl(remoteUrl) !== null;
   }
 
   async getLastCommit(projectPath: string): Promise<CommitInfo | null> {

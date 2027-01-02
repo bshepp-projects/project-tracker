@@ -63,19 +63,22 @@ export class CacheManager {
     return this.cache.projects.length > 0 && this.getCacheAge() < maxAge;
   }
 
-  async updateProjectsCache(projects: Project[]): Promise<void> {
-    this.cache.projects = projects;
-    this.cache.timestamp = Date.now();
-
+  /** Recompute the tag vocabulary from the cached projects. */
+  private rebuildTags(): void {
     this.cache.tags = new Set<string>();
-    for (const project of projects) {
+    for (const project of this.cache.projects) {
       if (project.tags && Array.isArray(project.tags)) {
         for (const tag of project.tags) {
           this.cache.tags.add(tag);
         }
       }
     }
+  }
 
+  async updateProjectsCache(projects: Project[]): Promise<void> {
+    this.cache.projects = projects;
+    this.cache.timestamp = Date.now();
+    this.rebuildTags();
     await this.saveCache();
   }
 
@@ -84,8 +87,29 @@ export class CacheManager {
     const idx = this.cache.projects.findIndex((p) => p.path === project.path);
     if (idx === -1) return;
     this.cache.projects[idx] = project;
-    for (const tag of project.tags ?? []) this.cache.tags.add(tag);
+    this.rebuildTags();
     await this.saveCache({ keepTimestamp: true });
+  }
+
+  /**
+   * Apply a small change (tags, favorite) to cached projects without
+   * resetting the cache's age. `change` returns the fields to overwrite, or
+   * null to leave that project alone. Without this a saved tag was missing
+   * from /projects/cached - and so from every page - until the next rescan.
+   */
+  async patchProjects(change: (project: Project) => Partial<Project> | null): Promise<number> {
+    let changed = 0;
+    this.cache.projects = this.cache.projects.map((project) => {
+      const patch = change(project);
+      if (!patch) return project;
+      changed++;
+      return { ...project, ...patch };
+    });
+    if (changed > 0) {
+      this.rebuildTags();
+      await this.saveCache({ keepTimestamp: true });
+    }
+    return changed;
   }
 
   async updateClaudeCache(claudeProjects: ClaudeProject[]): Promise<void> {
@@ -112,18 +136,6 @@ export class CacheManager {
       console.log('🗑️ Cache invalidated');
     } catch {
       // File might not exist
-    }
-  }
-
-  removeTag(tagName: string): void {
-    this.cache.tags.delete(tagName);
-    for (const project of this.cache.projects) {
-      if (project.tags) {
-        const idx = project.tags.indexOf(tagName);
-        if (idx !== -1) {
-          project.tags.splice(idx, 1);
-        }
-      }
     }
   }
 }

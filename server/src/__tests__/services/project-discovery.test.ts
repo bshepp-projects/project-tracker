@@ -111,6 +111,16 @@ describe('ProjectDiscovery', () => {
 
     // It must return (not hang) and not have visited everything.
     expect(res.projects).toEqual([]);
+    // ...and it must say the walk was cut short, not pass a partial scan off as complete.
+    expect(res.skipped).toHaveLength(1);
+    expect(res.skipped[0].path).toBe(path.resolve(root));
+    expect(res.skipped[0].reason).toMatch(/scan stopped after 3 folders/);
+  });
+
+  it('does not report a cut-short walk when the cap is not reached', async () => {
+    await mkdir(path.join(root, 'a', 'b'));
+    const res = await disc.discover({ roots: [root], pins: [], exclude: [], maxDepth: 5 });
+    expect(res.skipped).toEqual([]);
   });
 
   it('does not follow directory symlinks (cycle-safe)', async () => {

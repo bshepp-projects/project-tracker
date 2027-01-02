@@ -12,20 +12,30 @@ export interface ActionsRouterOptions {
   /** Allowed path-containment set (pins + roots). */
   validationPaths: () => string[];
   platform?: NodeJS.Platform;
-  spawnAction?: (file: string, args: string[]) => void;
+  spawnAction?: (file: string, args: string[]) => void | Promise<void>;
 }
 
-function defaultSpawn(file: string, args: string[]): void {
+/** Start a detached program; rejects (never throws later) if it cannot be started. Exported for tests. */
+export function spawnDetached(file: string, args: string[]): Promise<void> {
   // No shell. Detached + unref so the GUI/terminal outlives the request
   // and the server never blocks on it.
-  const child = spawn(file, args, { detached: true, stdio: 'ignore' });
-  child.unref();
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+    // A program that is not installed (no wt.exe, no xdg-open) fails
+    // asynchronously with an 'error' event. Unhandled, that event took the
+    // whole server down - and the route had already answered "launched".
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
 }
 
 export function createActionsRouter(opts: ActionsRouterOptions): Router {
   const router = Router();
   const platform = opts.platform ?? process.platform;
-  const run = opts.spawnAction ?? defaultSpawn;
+  const run = opts.spawnAction ?? spawnDetached;
 
   // All three must hold: feature flag on, server bound to loopback, and the
   // request itself originating from this machine.
@@ -74,8 +84,24 @@ export function createActionsRouter(opts: ActionsRouterOptions): Router {
         res.json({ success: true, mode: 'copy', text: cmd.text });
         return;
       }
+      if (cmd.kind === 'refused') {
+        res.status(400).json({ success: false, unsafePath: true, error: cmd.reason });
+        return;
+      }
 
-      run(cmd.file, cmd.args);
+      try {
+        await run(cmd.file, cmd.args);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.warn(`Could not launch ${action} (${cmd.file}): ${reason}`);
+        // The page falls back to copying the command when it sees this.
+        res.status(500).json({
+          success: false,
+          launchFailed: true,
+          error: `Could not start ${cmd.file}: ${reason}`,
+        });
+        return;
+      }
       console.log(`▶️  Launched ${action} for ${projectPath}`);
       res.json({ success: true, mode: 'launched' });
     } catch (error) {

@@ -52,8 +52,8 @@ node scripts/frontend-smoke.js
 TypeScript source compiled to `server/dist/`. Entry point: `src/index.ts` wires up services and starts the server. `src/app.ts` creates the Express app (separated for testability): a Host/Origin gate first, then CORS, JSON parsing, an allowlist of static frontend files (`STATIC_FILES` + `shared/` — never the repo root), then the API routers.
 
 Instance-based service classes (constructor-injected dependencies):
-- `CacheManager` (`services/cache-manager.ts`) - File-based caching with 1-hour TTL
-- `ProjectAnalyzer` (`services/project-analyzer.ts`) - Scans directories, detects tech stacks, generates tags
+- `CacheManager` (`services/cache-manager.ts`) - File-based project cache. `patchProjects()` / `replaceProject()` update entries (tags, favorite, one re-analyzed project) without resetting the cache's age
+- `ProjectAnalyzer` (`services/project-analyzer.ts`) - Scans directories, detects tech stacks, generates tags. `withUserData()` re-derives a project's user-data fields (tags, favorite); `autoTagsFor()` recomputes its auto tags from cached fields, no rescan
 - `ClaudeAnalyzer` (`services/claude-analyzer.ts`) - Detects CLAUDE.md files and .claude directories
 - `GitAnalyzer` (`services/git-analyzer.ts`) - Git status, branch info, GitHub detection (uses `execFile`, never a shell)
 - `ProjectDiscovery` (`services/project-discovery.ts`) - Walks configured roots to find project dirs by marker; reports skipped paths
@@ -76,7 +76,13 @@ Data files (in `server/`, not `src/`):
 
 HTML files link shared assets from `shared/`:
 - `shared/shared.css` - Common styles (reset, nav, modals, theme, responsive)
-- `shared/shared.js` - Common JS (escapeHtml, theme toggle, notifications, directory/tag management)
+- `shared/shared.js` - Common JS: escapeHtml/escapeJsStr, theme, notifications, clipboard (`copyText` / `copyToClipboard`), the action bridge client, favorites, the git summaries shown on cards (`getCICDStatus` / `getSyncStatus`), scan waiting (`waitForProjectScan`, `fetchProjectMeta`), and the directory and tag managers used by all three pages
+
+A page plugs into the shared pieces through optional hooks it defines: `tagManagerItems()` (what the tag manager lists), `onTagsSaved()`, `onFavoritesChanged()`.
+
+Never call `navigator.clipboard` directly: it does not exist on a plain-http LAN address (how a reverse-proxied deployment is browsed), so every copy goes through `copyText()`, which falls back to a selection-based copy.
+
+The Claude and Git pages list their own things (`/claude/projects`, `/git/repos`) and borrow tags, technologies and the git summary from `/projects/cached` via `fetchProjectMeta()`. A project the cache has not reached yet is shown as "Scanning…", never as "no remote" / "no CI".
 
 Each HTML file has only page-specific CSS and JS. All dynamic data is sanitized via `escapeHtml()` / `escapeJsStr()` before `innerHTML` injection.
 
@@ -89,7 +95,9 @@ Pages are served by the backend and call the API at `./api` relative to the page
 ### Projects
 - `GET /api/projects` - Full scan. Response includes `discovery: { rootsScanned, projectsFound, skipped: [{path,reason}] }`
 - `GET /api/projects?path=<project>` - Re-analyze one project (path-containment validated); returns `{ projects: [one] }` and updates its cache entry
-- `GET /api/projects/cached` - Return cache, trigger background scan if stale (also returns `discovery`)
+- `GET /api/projects/cached` - Return cache, trigger background scan if stale (also returns `discovery`, `scanning`, `scanTime`). `?refresh=true` forces the background scan (the pages' 🔄 Refresh)
+- `GET /api/projects/scan-status` - `{ scanning, scanTime }` with no discovery walk; pages poll this while a scan runs, then re-read `/projects/cached` once
+- Each project reports `tags` (auto + user), `userTags` and `autoTags`
 
 ### Configuration
 - `GET /api/config` - Full scan config (pins, roots, exclude, maxDepth)
@@ -129,11 +137,15 @@ Pages are served by the backend and call the API at `./api` relative to the page
 - WSL path conversion: Windows paths like `C:\...` become `/mnt/c/...`
 - **Request gate**: every request must have a loopback `Host` (or one in `ALLOWED_HOSTS`), and any `Origin` header must be loopback or in `ALLOWED_HOSTS`; otherwise 403. Origin `null` (file:// pages, but also any site's sandboxed iframe) is refused unless `ALLOW_FILE_ORIGIN` is set. A reverse-proxied deployment (Magus) must set `ALLOWED_HOSTS` to the name/IP users browse to.
 - Scans analyze `SCAN_CONCURRENCY` (6) projects at a time, with each project's git queries in parallel.
-- `/projects/cached` is stale-while-revalidate: it returns the cache at once and rescans in the background when the cache is older than 2 minutes or out of step with discovery. The 1-hour TTL only decides whether a cache loaded from disk is usable.
+- `/projects/cached` is stale-while-revalidate: it returns the cache at once and rescans in the background when asked (`?refresh=true`), when the cache is older than 2 minutes, or when it is out of step with discovery (compared by path set). It returns only projects that are still configured, and never scans for an empty configuration.
+- **Nothing invalidates the project cache.** Saving tags or a favorite patches the cached entry in place (`retagCached` / `patchProjects`), so the change is visible on every page and survives a reload without a rescan. Hiding/unhiding changes only the config: `hidden` is read from the live exclude list on every response (`isHiddenPath` in `app.ts`), never trusted from the cache. A scan that was already running when the user saved a tag re-applies user data when it finishes (`withUserData`).
+- **Auto tags vs user tags**: a project's `tags` are its auto-detected tags (re-derived from its files on every scan) plus the user's. Only user tags are stored and editable; the tag manager shows auto tags locked, because removing one could only appear to work.
+- A local action whose program cannot be started (no `wt.exe`, no `xdg-open`) returns 500 `launchFailed` and the page copies the command instead; it must never crash the server or answer "launched".
+- **Scanned data is hostile**: folder names and git remotes come from whatever is on disk (a downloaded archive, say). Two places they leave the page need care beyond HTML escaping. (1) A GitHub link: `toGitHubWebUrl()` parses the remote and rebuilds `https://github.com/owner/repo`, returning null for anything else, and the shared `openGitHub()` refuses any non-https-GitHub address. Never test a remote with `includes('github.com')` or pass it through. (2) A command the user pastes into a shell: build it only through `shellQuotePath()` (shared.js) / `quotePathForShell()` (action-command.ts), which quote the path literally and return null when no quoting is safe in every shell. Never interpolate a path into `"..."`.
+- Discovery stops after `maxVisits` (5000) folders; when that happens it is reported in `discovery.skipped`, not silently truncated.
 - Config and user-data writes are atomic (temp file + rename) and a failed save is reported as a 500 with in-memory state rolled back — routes never claim a change that is not on disk.
 - Name heuristics (category, production status) match whole word tokens (`nameTokens`), not substrings. `hasVenv` means a real virtualenv directory (`venv`/`.venv`/`env` containing `pyvenv.cfg`), reported as `venvDir`.
 - Tag lists are validated server-side (`normalizeTags`): strings only, trimmed, max 50 chars, max 50 per project.
-- Tags merge auto-detected tags with user-saved tags
 - Favorites and tags persist in `user-data.json`
 - Tag rules in `src/config/tag-rules.json` drive project-specific tag detection
 
@@ -159,9 +171,9 @@ Tests use Jest with ts-jest. Test files are in `server/src/__tests__/`.
 
 - **Unit tests** (`__tests__/services/` + `__tests__/utils.test.ts`): CacheManager, ProjectAnalyzer, ClaudeAnalyzer, GitAnalyzer (incl. a command-injection regression test), UserData, ProjectDiscovery, buildActionCommand, utils (path containment / CORS / loopback)
 - **API tests** (`__tests__/routes/` + `cors.test.ts`): health, favorites, tags, directories, path-validation, claude, git, projects, actions (incl. an explicit "inert on a Magus-like 0.0.0.0 host" test), using supertest
-- **Cross-cutting suites**: `security.test.ts` (Host/Origin gate, static allowlist, tag validation, `%` in paths, user-data durability, save-failure rollback) and `scan-behaviour.test.ts` (`mapLimit`, heuristics, venv detection, `?path=` refresh, git rescan throttling)
+- **Cross-cutting suites**: `security.test.ts` (Host/Origin gate, static allowlist, tag validation, `%` in paths, user-data durability, save-failure rollback), `scan-behaviour.test.ts` (`mapLimit`, heuristics, venv detection, `?path=` refresh, git rescan throttling) and `cache-sync.test.ts` (tags / favorites / hide show up in `/projects/cached` at once without a rescan, staleness rules, `scan-status`, a failed launch)
 - **Test helpers** (`__tests__/test-helpers.ts`): factories for creating isolated test instances
-- **Frontend**: `scripts/frontend-smoke.js` (headless Chrome against a running server; run by CI's `frontend` job)
+- **Frontend**: `scripts/frontend-smoke.js` (headless Chrome against a running server; run by CI's `frontend` job). It renders hostile data into the project cards, the Claude cards, the git cards and the tag manager and proves nothing in it executes
 
 Run `npm test` from `server/`.
 
